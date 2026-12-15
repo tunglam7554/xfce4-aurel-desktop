@@ -1,0 +1,25 @@
+.bt-window.bt-composited { background: transparent; }
+.bt-popup { background-color: @theme_bg_color; color: @theme_fg_color; border: 1px solid @borders; }
+.bt-composited .bt-popup { border-radius: 16px; }
+.bt-header { padding: 0 16px; border-bottom: 1px solid @borders; }
+.bt-title { font-weight: 700; font-size: 110%; }
+.bt-section { font-size: 85%; font-weight: 700; opacity: 0.65; padding: 10px 18px 4px 18px; }
+.bt-list, .bt-list row { background: transparent; }
+.bt-row { border-radius: 10px; margin: 1px 8px; padding: 0 8px; transition: background-color 150ms ease; }
+.bt-row:hover { background-color: alpha(@theme_fg_color, 0.07); }
+.bt-row-connected .bt-status { color: @theme_selected_bg_color; }
+.bt-row-busy .bt-status { opacity: 0.8; }
+.bt-row-failed .bt-status { color: @error_color; }
+.bt-name { font-weight: 600; }
+.bt-status { font-size: 85%; opacity: 0.75; }
+.bt-icon-btn { min-width: 32px; min-height: 32px; padding: 0; border-radius: 16px; transition: background-color 150ms ease; }
+.bt-icon-btn:hover { background-color: alpha(@theme_fg_color, 0.10); }
+.bt-icon-btn:active { background-color: alpha(@theme_fg_color, 0.18); }
+.bt-icon-btn:disabled { opacity: 0.4; }
+.bt-icon-btn.bt-active { background-color: @theme_selected_bg_color; color: @theme_selected_fg_color; }
+.bt-footer { padding: 0 12px; border-top: 1px solid @borders; }
+.bt-footer-label { font-size: 90%; opacity: 0.75; }
+.bt-footer-label.bt-error { color: @error_color; opacity: 1; }
+.bt-empty-title { font-weight: 600; }
+.bt-empty-hint { font-size: 90%; opacity: 0.65; }
+.bt-empty-icon { opacity: 0.5; }

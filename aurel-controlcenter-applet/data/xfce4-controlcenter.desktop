@@ -1,0 +1,9 @@
+[Xfce Panel]
+Type=X-XFCE-PanelPlugin
+Encoding=UTF-8
+Name=Control Center
+Comment=Quick Settings: Wi-Fi, Bluetooth, Night Light and Do Not Disturb
+Icon=xfce4-controlcenter-symbolic
+X-XFCE-Module=xfce4controlcenter
+X-XFCE-Internal=false
+X-XFCE-API=2.0

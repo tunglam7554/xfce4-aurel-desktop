@@ -1,0 +1,8 @@
+[Xfce Panel]
+Type=X-XFCE-PanelPlugin
+Name=Workspace Overview
+Comment=Full-screen workspace overview (Task View style)
+Icon=view-grid-symbolic
+X-XFCE-Module=workspaceoverview
+X-XFCE-Internal=false
+X-XFCE-API=2.0

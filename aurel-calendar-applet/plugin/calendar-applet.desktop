@@ -1,0 +1,9 @@
+[Xfce Panel]
+Type=X-XFCE-PanelPlugin
+Encoding=UTF-8
+Name=Calendar Applet
+Comment=Modern calendar, clock, and agenda applet
+Icon=x-office-calendar
+X-XFCE-Module=calendar-applet
+X-XFCE-Internal=false
+X-XFCE-API=2.0

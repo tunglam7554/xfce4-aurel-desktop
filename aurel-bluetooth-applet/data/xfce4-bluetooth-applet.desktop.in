@@ -1,0 +1,10 @@
+[Xfce Panel]
+Type=X-XFCE-PanelPlugin
+Encoding=UTF-8
+Name=Bluetooth
+Comment=Manage Bluetooth devices from the panel
+Icon=bluetooth-active-symbolic
+X-XFCE-Module=xfce4-bluetooth-applet
+X-XFCE-Internal=false
+X-XFCE-API=2.0
+X-XFCE-Unique=true
