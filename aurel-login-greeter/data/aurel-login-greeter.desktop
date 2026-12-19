@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=Aurel Login Greeter
+Comment=GNOME-style LightDM greeter for XFCE
+Exec=aurel-login-greeter
+Type=Application

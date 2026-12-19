@@ -1,0 +1,67 @@
+/* aurel-login-greeter stylesheet */
+.greeter-bg { background-color: #0a1d3a; }
+
+/* centre */
+.login-name {
+    color: #fff;
+    font-size: 18pt;
+    font-weight: 300;
+    text-shadow: 0 1px 4px rgba(0,0,0,0.45);
+}
+.login-entry {
+    background-image: none;
+    background-color: #fff;
+    color: #222;
+    border: none;
+    border-radius: 2px;
+    box-shadow: none;
+    padding: 6px 8px;
+    min-height: 22px;
+}
+.login-entry:disabled { opacity: 0.7; }
+.login-message { color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,0.5); }
+.login-message.error { color: #ffb4b4; }
+
+.back-button {
+    background-image: none;
+    background-color: rgba(0,0,0,0.40);
+    color: #fff;
+    border: none;
+    box-shadow: none;
+    border-radius: 50%;
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+}
+.back-button:hover { background-color: rgba(0,0,0,0.60); }
+
+.user-tile { background-image: none; border: none; box-shadow: none; padding: 12px; border-radius: 12px; }
+.user-tile:hover { background-color: rgba(255,255,255,0.12); }
+
+/* top-right menus */
+.topbar-button {
+    background-image: none;
+    background-color: transparent;
+    color: #fff;
+    border: none;
+    box-shadow: none;
+    border-radius: 8px;
+    padding: 6px 10px;
+}
+.topbar-button:hover, .topbar-button:checked { background-color: rgba(255,255,255,0.18); }
+
+menu, .menu {
+    background-color: rgba(18,28,48,0.96);
+    color: #fff;
+    border-radius: 8px;
+    padding: 4px;
+    border: 1px solid rgba(255,255,255,0.12);
+}
+menuitem { padding: 6px 12px; border-radius: 4px; }
+menuitem:hover { background-color: rgba(255,255,255,0.15); }
+menuitem:disabled { opacity: 0.45; }
+
+/* bottom-right strip: keep in sync with the desktop panel */
+.status-bar { background: transparent; }
+.status-icon { color: #fff; }
+.status-clock { color: #fff; padding: 0 12px; }

@@ -87,10 +87,12 @@ on_preview_draw (GtkWidget *w, cairo_t *cr, Thumb *t)
     }
   else if (win != NULL)
     {
-      GdkPixbuf *pb = wnck_window_get_icon (win);
+      gint sf = MAX (1, gtk_widget_get_scale_factor (w));
+      double size = H * 0.45;
+      GdkPixbuf *pb = utils_window_icon (win, (gint) size, sf);
+
       if (pb != NULL)
         {
-          double size = H * 0.45;
           cairo_save (cr);
           cairo_translate (cr, (W - size) / 2.0, (H - size) / 2.0);
           cairo_scale (cr, size / gdk_pixbuf_get_width (pb),
@@ -436,7 +438,7 @@ on_thumb_drag_begin (GtkWidget *w, GdkDragContext *ctx, Thumb *t)
     }
   else if (win != NULL)
     {
-      GdkPixbuf *pb = wnck_window_get_icon (win);
+      GdkPixbuf *pb = utils_window_icon (win, 48, 1);
       if (pb != NULL)
         gtk_drag_set_icon_pixbuf (ctx, pb, gdk_pixbuf_get_width (pb) / 2,
                                   gdk_pixbuf_get_height (pb) / 2);
@@ -458,7 +460,8 @@ on_win_icon (WnckWindow *w, gpointer eb)
 {
   GtkWidget *mini = g_object_get_data (G_OBJECT (eb), "mini");
   GtkWidget *preview = g_object_get_data (G_OBJECT (eb), "preview");
-  gtk_image_set_from_pixbuf (GTK_IMAGE (mini), wnck_window_get_mini_icon (w));
+  gtk_image_set_from_pixbuf (GTK_IMAGE (mini),
+      utils_window_icon (w, 16, 1));
   gtk_widget_queue_draw (preview);
 }
 
@@ -471,7 +474,8 @@ make_thumb (WindowGrid *g, WnckWindow *win)
   GtkWidget *preview = gtk_drawing_area_new ();
   GtkWidget *overlay = gtk_overlay_new ();
   GtkWidget *row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
-  GtkWidget *mini = gtk_image_new_from_pixbuf (wnck_window_get_mini_icon (win));
+  GtkWidget *mini = gtk_image_new_from_pixbuf (
+      utils_window_icon (win, 16, 1));
   GtkWidget *title = gtk_label_new (wnck_window_get_name (win));
   Thumb *t = g_new0 (Thumb, 1);
 
@@ -615,7 +619,8 @@ refresh (WindowGrid *g)
       return;
     }
 
-  wnck_screen_force_update (g->screen);
+  /* No wnck_screen_force_update() here: libwnck already tracks the state via
+   * its signals, and forcing it costs X round trips on every refresh. */
   for (l = children; l; l = l->next)
     gtk_widget_destroy (GTK_WIDGET (l->data));
   g_list_free (children);

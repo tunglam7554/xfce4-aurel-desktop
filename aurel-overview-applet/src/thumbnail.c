@@ -24,9 +24,9 @@
 #include <cairo-xlib.h>
 
 #define TICK_VISIBLE_MS     50
-#define TICK_HIDDEN_MS      2000
+#define TICK_HIDDEN_MS      5000
 #define INTERVAL_VISIBLE_US (500 * 1000)
-#define INTERVAL_HIDDEN_US  (10 * 1000 * 1000)
+#define INTERVAL_HIDDEN_US  (30 * 1000 * 1000)
 #define BUDGET_VISIBLE      3
 #define BUDGET_HIDDEN       1
 

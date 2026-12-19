@@ -63,6 +63,9 @@ xfce-start-menu toggle   # Toggle the popup visibility
 
 To bind a keyboard shortcut in XFCE: open **Settings → Keyboard → Application Shortcuts**, add `xfce-start-menu toggle`, and assign your preferred key combination.
 
+Install xcape then Go to **Session and Startup** add this to bind Super key:
+`xcape -e 'Super_L=Alt_L|F2;Super_R=Alt_L|F2'`
+
 ## Uninstall
 
 ```sh

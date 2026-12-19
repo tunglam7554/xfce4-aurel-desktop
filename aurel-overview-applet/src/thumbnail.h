@@ -15,7 +15,7 @@ ThumbCache      *thumb_cache_new        (ThumbUpdatedFunc cb, gpointer data);
 void             thumb_cache_free       (ThumbCache *c);
 /* Size of the box thumbnails are fitted into (device pixels). */
 void             thumb_cache_set_target (ThumbCache *c, gint w, gint h);
-/* Visible: ~2 refreshes/s per window. Hidden: one every 10 s. */
+/* Visible: ~2 refreshes/s per window. Hidden: one every 30 s. */
 void             thumb_cache_set_visible(ThumbCache *c, gboolean visible);
 void             thumb_cache_track      (ThumbCache *c, gulong xid);
 void             thumb_cache_untrack    (ThumbCache *c, gulong xid);

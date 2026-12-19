@@ -58,6 +58,8 @@ on_indicator_draw (GtkWidget *widget, cairo_t *cr, Plugin *p)
   PangoFontDescription *font;
   gchar *label;
   gint text_width, text_height;
+  GdkRGBA foreground;
+  GtkStyleContext *style;
 
   if (p->screen != NULL)
     {
@@ -68,13 +70,18 @@ on_indicator_draw (GtkWidget *widget, cairo_t *cr, Plugin *p)
         number = wnck_workspace_get_number (active) + 1;
     }
 
-  /* Transparent square with a crisp white outline. */
+  /* Use the active GTK foreground so the indicator follows the panel theme. */
+  style = gtk_widget_get_style_context (widget);
+  gtk_style_context_get_color (style,
+                               gtk_widget_get_state_flags (widget),
+                               &foreground);
   side = MIN (width, height) * 0.55;
   x = (width - side) / 2.0;
   y = (height - side) / 2.0;
   cairo_rounded_rectangle (cr, x + 0.75, y + 0.75,
                            side - 1.5, side - 1.5, side * 0.13);
-  cairo_set_source_rgba (cr, 1.0, 1.0, 1.0, 1.0);
+  cairo_set_source_rgba (cr, foreground.red, foreground.green,
+                         foreground.blue, foreground.alpha);
   cairo_set_line_width (cr, 1.5);
   cairo_stroke (cr);
 
@@ -87,7 +94,8 @@ on_indicator_draw (GtkWidget *widget, cairo_t *cr, Plugin *p)
   pango_layout_set_font_description (layout, font);
   pango_layout_get_pixel_size (layout, &text_width, &text_height);
 
-  cairo_set_source_rgba (cr, 1.0, 1.0, 1.0, 1.0);
+  cairo_set_source_rgba (cr, foreground.red, foreground.green,
+                         foreground.blue, foreground.alpha);
   cairo_move_to (cr, (width - text_width) / 2.0,
                  (height - text_height) / 2.0);
   pango_cairo_show_layout (cr, layout);
@@ -96,6 +104,13 @@ on_indicator_draw (GtkWidget *widget, cairo_t *cr, Plugin *p)
   g_object_unref (layout);
   g_free (label);
   return FALSE;
+}
+
+static void
+on_icon_style_updated (GtkWidget *widget, Plugin *p)
+{
+  (void) p;
+  gtk_widget_queue_draw (widget);
 }
 
 static void
@@ -269,6 +284,8 @@ plugin_construct (XfcePanelPlugin *xp)
   gtk_widget_show_all (p->button);
 
   g_signal_connect (p->icon, "draw", G_CALLBACK (on_indicator_draw), p);
+  g_signal_connect (p->icon, "style-updated",
+                    G_CALLBACK (on_icon_style_updated), p);
   /* Use after-handlers so GTK's default button handling cannot swallow the
    * event before our workspace switch callback sees it. Returning TRUE stops
    * the same event from being handled again by the parent widget. */

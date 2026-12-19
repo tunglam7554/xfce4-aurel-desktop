@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Aurel Screenshot
+Comment=Capture the screen or active window
+Exec=aurel-screenshot
+Icon=applets-screenshooter
+Categories=Graphics;Utility;
+StartupNotify=true

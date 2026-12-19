@@ -15,7 +15,8 @@
 static const gchar *CSS =
   "window.cc-window, window.cc-window.background { background: transparent; }"
   ".cc-popup { background-color: @theme_bg_color; color: @theme_fg_color;"
-  "  border-radius: 16px; border: 1px solid alpha(@theme_fg_color, 0.18); padding: 12px; }"
+  "  border-radius: %dpx; border: 1px solid alpha(@theme_fg_color, 0.18); padding: 12px; }"
+  ".cc-header { padding: 0 2px 4px 2px; }"
   ".cc-title { min-height: 20px; }"
   ".cc-popup.cc-nocomp { border-radius: 0; }"
   ".cc-title { font-weight: 600; opacity: 0.7; }"
@@ -41,11 +42,73 @@ static const gchar *CSS =
 static GtkCssProvider *css_provider;
 static guint           css_refs;
 
+static gint
+query_style_radius (GType widget_type, const gchar *object_name,
+                    const gchar *class_name)
+{
+  GtkWidgetPath *path = gtk_widget_path_new ();
+  GtkStyleContext *context = gtk_style_context_new ();
+  gint radius = 0;
+
+  gtk_widget_path_append_type (path, widget_type);
+  gtk_widget_path_iter_set_object_name (path, -1, object_name);
+  if (class_name != NULL)
+    gtk_widget_path_iter_add_class (path, -1, class_name);
+  gtk_style_context_set_screen (context, gdk_screen_get_default ());
+  gtk_style_context_set_path (context, path);
+  gtk_style_context_get (context, GTK_STATE_FLAG_NORMAL, "border-radius",
+                         &radius, NULL);
+  g_object_unref (context);
+  gtk_widget_path_free (path);
+  return radius;
+}
+
+static gint
+detect_theme_corner_radius (void)
+{
+  gint radius = query_style_radius (GTK_TYPE_POPOVER, "popover", "background");
+  if (radius <= 0)
+    radius = query_style_radius (GTK_TYPE_MENU, "menu", "popup");
+  if (radius <= 0)
+    radius = query_style_radius (GTK_TYPE_WINDOW, "decoration", NULL);
+  return CLAMP (radius > 0 ? radius : 8, 0, 24);
+}
+
 struct _CcPopup {
   GtkWidget *window;
   GtkWidget *controls;
   GtkWidget *media;
+  gchar *screenshot_command;
+  CcPopupSettingsFunc settings_func;
+  gpointer settings_data;
 };
+
+static void
+on_settings_clicked (GtkButton *button, CcPopup *popup)
+{
+  if (popup->settings_func != NULL)
+    popup->settings_func (popup->settings_data);
+  if (GTK_IS_TOGGLE_BUTTON (button))
+    gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (button), FALSE);
+}
+
+static void
+on_screenshot_clicked (GtkButton *button, CcPopup *popup)
+{
+  gchar *argv[] = { popup->screenshot_command, NULL };
+  GError *error = NULL;
+  if (popup->screenshot_command == NULL)
+    return;
+  if (GTK_IS_TOGGLE_BUTTON (button))
+    gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (button), FALSE);
+  gtk_widget_hide (popup->window);
+  if (!g_spawn_async (NULL, argv, NULL, G_SPAWN_SEARCH_PATH,
+                      NULL, NULL, NULL, &error))
+    {
+      g_warning ("Could not open the screenshot tool: %s", error->message);
+      g_error_free (error);
+    }
+}
 
 static void
 on_popup_show (GtkWidget *widget,
@@ -61,8 +124,10 @@ css_ref (void)
 {
   if (css_refs++ == 0)
     {
+      gchar *css = g_strdup_printf (CSS, detect_theme_corner_radius ());
       css_provider = gtk_css_provider_new ();
-      gtk_css_provider_load_from_data (css_provider, CSS, -1, NULL);
+      gtk_css_provider_load_from_data (css_provider, css, -1, NULL);
+      g_free (css);
       gtk_style_context_add_provider_for_screen (gdk_screen_get_default (),
           GTK_STYLE_PROVIDER (css_provider), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
     }
@@ -98,10 +163,12 @@ on_focus_out (GtkWidget *w, GdkEventFocus *ev, gpointer data)
 }
 
 CcPopup *
-cc_popup_new (CcManager *manager)
+cc_popup_new (CcManager *manager, CcPopupSettingsFunc settings_func,
+              gpointer user_data)
 {
   CcPopup *popup = g_new0 (CcPopup, 1);
-  GtkWidget *win, *box, *title, *grid, *separator, *media_separator, *spacer;
+  GtkWidget *win, *box, *header, *title, *settings, *grid, *separator, *media_separator, *spacer;
+  GtkWidget *screenshot;
   GdkScreen *screen;
   GdkVisual *rgba;
   gboolean composited;
@@ -111,6 +178,8 @@ cc_popup_new (CcManager *manager)
 
   win = gtk_window_new (GTK_WINDOW_TOPLEVEL);
   popup->window = win;
+  popup->settings_func = settings_func;
+  popup->settings_data = user_data;
   gtk_window_set_decorated (GTK_WINDOW (win), FALSE);
   gtk_window_set_resizable (GTK_WINDOW (win), FALSE);
   gtk_window_set_skip_taskbar_hint (GTK_WINDOW (win), TRUE);
@@ -118,7 +187,7 @@ cc_popup_new (CcManager *manager)
   gtk_window_set_keep_above (GTK_WINDOW (win), TRUE);
   gtk_window_set_type_hint (GTK_WINDOW (win), GDK_WINDOW_TYPE_HINT_DIALOG);
   gtk_window_stick (GTK_WINDOW (win));
-  gtk_window_set_title (GTK_WINDOW (win), "Quick Settings");
+  gtk_window_set_title (GTK_WINDOW (win), "Control Center");
   gtk_widget_set_size_request (win, -1, POPUP_HEIGHT);
   gtk_style_context_add_class (gtk_widget_get_style_context (win), "cc-window");
 
@@ -137,10 +206,31 @@ cc_popup_new (CcManager *manager)
     gtk_style_context_add_class (gtk_widget_get_style_context (box), "cc-nocomp");
   gtk_container_add (GTK_CONTAINER (win), box);
 
-  title = gtk_label_new ("Quick Settings");
+  header = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_style_context_add_class (gtk_widget_get_style_context (header), "cc-header");
+  title = gtk_label_new ("Control Center");
   gtk_label_set_xalign (GTK_LABEL (title), 0);
   gtk_style_context_add_class (gtk_widget_get_style_context (title), "cc-title");
-  gtk_box_pack_start (GTK_BOX (box), title, FALSE, FALSE, 0);
+  gtk_widget_set_hexpand (title, TRUE);
+  gtk_box_pack_start (GTK_BOX (header), title, TRUE, TRUE, 0);
+  screenshot = gtk_toggle_button_new ();
+  gtk_container_add (GTK_CONTAINER (screenshot),
+      gtk_image_new_from_icon_name ("camera-photo-symbolic", GTK_ICON_SIZE_BUTTON));
+  gtk_widget_set_size_request (screenshot, 32, 32);
+  popup->screenshot_command = g_find_program_in_path ("xfce4-screenshooter");
+  gtk_widget_set_tooltip_text (screenshot, popup->screenshot_command != NULL
+                               ? "Take Screenshot" : "Install xfce4-screenshooter to take screenshots");
+  gtk_widget_set_sensitive (screenshot, popup->screenshot_command != NULL);
+  g_signal_connect (screenshot, "clicked", G_CALLBACK (on_screenshot_clicked), popup);
+  settings = gtk_toggle_button_new ();
+  gtk_container_add (GTK_CONTAINER (settings),
+      gtk_image_new_from_icon_name ("preferences-system-symbolic", GTK_ICON_SIZE_BUTTON));
+  gtk_widget_set_size_request (settings, 32, 32);
+  gtk_widget_set_tooltip_text (settings, "Open System Settings");
+  g_signal_connect (settings, "clicked", G_CALLBACK (on_settings_clicked), popup);
+  gtk_box_pack_end (GTK_BOX (header), settings, FALSE, FALSE, 0);
+  gtk_box_pack_end (GTK_BOX (header), screenshot, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (box), header, FALSE, FALSE, 0);
 
   grid = gtk_grid_new ();
   gtk_grid_set_row_spacing (GTK_GRID (grid), GRID_GAP);
@@ -197,6 +287,7 @@ cc_popup_free (CcPopup *popup)
   if (popup == NULL)
     return;
   gtk_widget_destroy (popup->window);
+  g_free (popup->screenshot_command);
   css_unref ();
   g_free (popup);
 }

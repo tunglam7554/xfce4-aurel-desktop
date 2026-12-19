@@ -1,0 +1,128 @@
+/* Layout and type only. No colors: everything inherits from the GTK theme. */
+.settings-sidebar {
+  background-color: @theme_base_color;
+}
+.settings-navigation row:selected {
+  box-shadow: none;
+}
+.sidebar-foot { margin: 8px; }
+.content { padding: 32px 40px; }
+.settings-page-header { min-height: 56px; }
+.breadcrumb-label { font-size: 20px; }
+.page-back-button {
+  padding: 0;
+  background-color: @theme_base_color;
+  border: 1px solid @borders;
+  border-radius: 10px;
+  box-shadow: none;
+}
+.page-back-button:hover {
+  background-color: alpha(@theme_selected_bg_color, 0.12);
+}
+.titlebar {
+  border-bottom: none;
+  box-shadow: none;
+}
+.page-title { font-size: 26px; font-weight: 700; margin-bottom: 4px; }
+.page-description { opacity: 0.7; }
+.setting-row { min-height: 64px; padding: 8px 16px; }
+.row-title { font-weight: 600; }
+.row-control { min-width: 130px; }
+.muted { opacity: 0.7; font-size: 12px; }
+.note { padding: 16px; }
+.appearance-card > border {
+  background-color: @theme_base_color;
+  border: 1px solid @borders;
+  border-radius: 14px;
+}
+.wallpaper-preview-controls > border {
+  background-color: alpha(@theme_base_color, 0.94);
+  border: 1px solid @borders;
+  border-radius: 12px;
+}
+.style-selector > border { border-radius: 14px; }
+.appearance-style-choice {
+  background-color: transparent;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  box-shadow: none;
+  padding: 7px;
+  color: @theme_fg_color;
+}
+.appearance-style-choice:hover {
+  background-color: transparent;
+}
+.style-preview {
+  background-color: transparent;
+}
+.style-preview > border {
+  background-color: transparent;
+  border: 3px solid transparent;
+  border-radius: 13px;
+}
+.style-preview.selected > border {
+  border-color: @theme_selected_bg_color;
+}
+.appearance-style-choice:checked .style-preview > border {
+  border-color: @theme_selected_bg_color;
+}
+.appearance-style-choice:focus .style-preview:not(.selected) > border {
+  border-color: alpha(@theme_selected_bg_color, 0.68);
+}
+.appearance-style-caption {
+  color: @theme_fg_color;
+}
+.style-preview-no-wallpaper {
+  background-color: transparent;
+}
+.style-preview-window-light {
+  background-color: @theme_base_color;
+  color: @theme_text_color;
+  border: 1px solid @borders;
+  border-radius: 6px;
+}
+.style-preview-window-dark {
+  background-color: shade(@theme_bg_color, 0.42);
+  color: @theme_text_color;
+  border: 1px solid @borders;
+  border-radius: 6px;
+}
+.style-preview-window-deep {
+  background-color: shade(@theme_bg_color, 0.28);
+  color: @theme_text_color;
+  border: 1px solid @borders;
+  border-radius: 6px;
+}
+.appearance-theme-card {
+  background-color: @theme_base_color;
+  color: @theme_text_color;
+  border: 1px solid @borders;
+  border-radius: 14px;
+  box-shadow: none;
+  padding: 10px;
+}
+.appearance-theme-card:hover {
+  background-color: alpha(@theme_selected_bg_color, 0.08);
+}
+.appearance-theme-card.selected {
+  border: 2px solid @theme_selected_bg_color;
+}
+.wallpaper-gallery-card {
+  background-color: @theme_base_color;
+  color: @theme_text_color;
+  border: 1px solid @borders;
+  border-radius: 14px;
+  box-shadow: none;
+  padding: 0;
+}
+.wallpaper-gallery-card:hover {
+  border-color: alpha(@theme_selected_bg_color, 0.68);
+}
+.wallpaper-gallery-card.selected {
+  background-color: transparent;
+  border: 4px solid @theme_selected_bg_color;
+}
+.wallpaper-gallery flowboxchild:selected {
+  background-color: transparent;
+  box-shadow: none;
+}

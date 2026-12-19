@@ -3,6 +3,10 @@
 #include <libxfce4panel/libxfce4panel.h>
 #include <libxfce4ui/libxfce4ui.h>
 #include <xfconf/xfconf.h>
+#ifdef HAVE_KEYBINDER
+#include <keybinder.h>
+#include <gdk/gdkx.h>
+#endif
 
 #include "core/manager.h"
 #include "services/services.h"
@@ -50,11 +54,14 @@ typedef struct _Ctl {
   GtkWidget       *bluetooth_image;
   GtkWidget       *sound_image;
   GtkWidget       *battery_image;
+  GtkWidget       *battery_item;
+  GtkWidget       *battery_percent_label;
   GtkWidget       *gear_image;
   GtkWidget       *settings_dialog;
   XfconfChannel   *settings;
   IconVisibility   visibility[4];
   GDBusConnection *system_bus;
+  GDBusConnection *session_bus;
   GCancellable    *cancel;
   guint            wifi_signal;
   guint            wifi_details_signal;
@@ -68,6 +75,7 @@ typedef struct _Ctl {
   gboolean         battery_status_known;
   gboolean         sound_status_known;
   gboolean         battery_present;
+  gboolean         show_battery_percent;
   gdouble          battery_percentage;
   guint            battery_state;
   gboolean         wifi_enabled;
@@ -77,12 +85,18 @@ typedef struct _Ctl {
   guint            wifi_generation;
   gchar           *wifi_access_point;
   gchar           *pactl;
+  gchar           *brightness_helper;
+  gchar           *pkexec;
+  gint             max_brightness;
   GSubprocess     *pactl_subprocess;
   GDataInputStream *pactl_stream;
   gboolean         sound_volume_known;
   gboolean         sound_muted_known;
   gboolean         sound_muted;
   guint            sound_volume;
+  gboolean         volume_keys_enabled;
+  gboolean         media_key_bound[5];
+  guint            osd_notification_id;
   CcManager       *manager;   /* created lazily on first click */
   CcPopup         *popup;
   gint64           hidden_at;
@@ -91,6 +105,283 @@ typedef struct _Ctl {
 static void query_status (Ctl *c, StatusKind kind);
 static void query_wifi_strength (Ctl *c, const gchar *active_connection);
 static void update_status_visibility (Ctl *c);
+static void on_configure_plugin (XfcePanelPlugin *plugin, Ctl *c);
+static void popup_settings_requested (gpointer data);
+static Ctl *ctl_ref (Ctl *c);
+static void ctl_unref (Ctl *c);
+#ifdef HAVE_KEYBINDER
+static void volume_notification_done (GObject *source, GAsyncResult *result,
+                                     gpointer data);
+#endif
+
+#ifdef HAVE_KEYBINDER
+static const gchar *media_keys[] = {
+  "XF86AudioRaiseVolume", "XF86AudioLowerVolume", "XF86AudioMute",
+  "XF86MonBrightnessUp", "XF86MonBrightnessDown"
+};
+
+static void
+show_osd (Ctl *c, const gchar *title, const gchar *icon, gint value)
+{
+  GVariantBuilder hints;
+  GError *error = NULL;
+
+  if (c->session_bus == NULL)
+    c->session_bus = g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, &error);
+  if (c->session_bus == NULL)
+    {
+      g_debug ("cannot connect to notification service: %s", error->message);
+      g_clear_error (&error);
+      return;
+    }
+
+  g_variant_builder_init (&hints, G_VARIANT_TYPE_VARDICT);
+  g_variant_builder_add (&hints, "{sv}", "value", g_variant_new_int32 (CLAMP (value, 0, 100)));
+  g_variant_builder_add (&hints, "{sv}", "transient", g_variant_new_boolean (TRUE));
+  g_dbus_connection_call (c->session_bus,
+      "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
+      "org.freedesktop.Notifications", "Notify",
+      g_variant_new ("(susss@as@a{sv}i)", "aurel-controlcenter",
+                     c->osd_notification_id, icon,
+                     title, "", g_variant_new_strv (NULL, 0),
+                     g_variant_builder_end (&hints), 1800),
+      NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL,
+      volume_notification_done, ctl_ref (c));
+}
+
+static void
+volume_notification_done (GObject *source, GAsyncResult *result, gpointer data)
+{
+  Ctl *c = data;
+  GError *error = NULL;
+  GVariant *reply = g_dbus_connection_call_finish (G_DBUS_CONNECTION (source),
+                                                    result, &error);
+  if (reply != NULL)
+    {
+      g_variant_get (reply, "(u)", &c->osd_notification_id);
+      g_variant_unref (reply);
+    }
+  else if (error != NULL)
+    {
+      g_debug ("volume OSD notification failed: %s", error->message);
+      g_error_free (error);
+    }
+  ctl_unref (c);
+}
+
+static void
+show_volume_osd (Ctl *c)
+{
+  guint volume = MIN (c->sound_volume, 100);
+  const gchar *icon = c->sound_muted || c->sound_volume == 0 ? "audio-volume-muted-symbolic" :
+                      c->sound_volume <= 33 ? "audio-volume-low-symbolic" :
+                      c->sound_volume <= 66 ? "audio-volume-medium-symbolic" :
+                      "audio-volume-high-symbolic";
+  gchar *title = c->sound_muted ? g_strdup_printf ("Volume %u%% (muted)", volume) :
+                                  g_strdup_printf ("Volume %u%%", volume);
+  show_osd (c, title, icon, volume);
+  g_free (title);
+}
+
+static gboolean
+read_brightness (Ctl *c, gint *brightness)
+{
+  gchar *argv[] = { c->brightness_helper, "--get-brightness", NULL };
+  gchar *output = NULL;
+  gchar *end = NULL;
+  gint status = 0;
+  gint64 value;
+  GError *error = NULL;
+
+  if (c->brightness_helper == NULL || c->max_brightness <= 0 ||
+      !g_spawn_sync (NULL, argv, NULL, G_SPAWN_SEARCH_PATH,
+                     NULL, NULL, &output, NULL, &status, &error) ||
+      !g_spawn_check_wait_status (status, &error))
+    {
+      g_clear_error (&error);
+      g_free (output);
+      return FALSE;
+    }
+  value = g_ascii_strtoll (output, &end, 10);
+  while (end != NULL && g_ascii_isspace (*end)) end++;
+  gboolean valid = end != NULL && end != output && *end == '\0' &&
+                   value >= 0 && value <= c->max_brightness;
+  g_free (output);
+  if (!valid)
+    return FALSE;
+  *brightness = value;
+  return TRUE;
+}
+
+static void
+load_brightness_key_support (Ctl *c)
+{
+  gchar *argv[3];
+  gchar *output = NULL;
+  gchar *end = NULL;
+  gint status = 0;
+  gint64 max_value;
+  GError *error = NULL;
+
+  c->brightness_helper = g_find_program_in_path ("xfpm-power-backlight-helper");
+  if (c->brightness_helper == NULL &&
+      g_file_test ("/usr/sbin/xfpm-power-backlight-helper", G_FILE_TEST_IS_EXECUTABLE))
+    c->brightness_helper = g_strdup ("/usr/sbin/xfpm-power-backlight-helper");
+  c->pkexec = g_find_program_in_path ("pkexec");
+  if (c->pkexec == NULL && g_file_test ("/usr/bin/pkexec", G_FILE_TEST_IS_EXECUTABLE))
+    c->pkexec = g_strdup ("/usr/bin/pkexec");
+  if (c->brightness_helper == NULL || c->pkexec == NULL)
+    return;
+
+  argv[0] = c->brightness_helper;
+  argv[1] = "--get-max-brightness";
+  argv[2] = NULL;
+  if (!g_spawn_sync (NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL,
+                     &output, NULL, &status, &error) ||
+      !g_spawn_check_wait_status (status, &error))
+    {
+      g_clear_error (&error);
+      g_free (output);
+      return;
+    }
+  max_value = g_ascii_strtoll (output, &end, 10);
+  while (end != NULL && g_ascii_isspace (*end)) end++;
+  if (end != NULL && end != output && *end == '\0' &&
+      max_value > 0 && max_value <= G_MAXINT)
+    c->max_brightness = max_value;
+  g_free (output);
+}
+
+static void
+run_brightness_key (Ctl *c, gint direction)
+{
+  gint current, step, next;
+  gchar value[24];
+  gchar *title;
+  gchar *argv[] = { c->pkexec, c->brightness_helper, "--set-brightness", value, NULL };
+  GError *error = NULL;
+
+  if (c->brightness_helper == NULL || c->pkexec == NULL ||
+      !read_brightness (c, &current))
+    return;
+  step = MAX (1, (c->max_brightness + 19) / 20);
+  next = CLAMP (current + direction * step, 0, c->max_brightness);
+  g_snprintf (value, sizeof value, "%d", next);
+  if (!g_spawn_async (NULL, argv, NULL, G_SPAWN_SEARCH_PATH |
+                      G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+                      NULL, NULL, NULL, &error))
+    {
+      g_warning ("cannot change brightness from keyboard shortcut: %s", error->message);
+      g_error_free (error);
+      return;
+    }
+  gint percent = (next * 100 + c->max_brightness / 2) / c->max_brightness;
+  title = g_strdup_printf ("Brightness %d%%", percent);
+  show_osd (c, title, "display-brightness-symbolic", percent);
+  g_free (title);
+}
+
+static void
+on_brightness_up_key (const gchar *key, gpointer data)
+{
+  run_brightness_key (data, 1);
+}
+
+static void
+on_brightness_down_key (const gchar *key, gpointer data)
+{
+  run_brightness_key (data, -1);
+}
+
+static void
+run_volume_key_command (Ctl *c, const gchar *arg)
+{
+  gchar *argv[] = { c->pactl, "set-sink-volume", "@DEFAULT_SINK@", (gchar *) arg, NULL };
+  GError *error = NULL;
+
+  if (c->pactl == NULL || c->disposed)
+    return;
+  if (!g_spawn_async (NULL, argv, NULL, G_SPAWN_SEARCH_PATH |
+                      G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+                      NULL, NULL, NULL, &error))
+    {
+      g_warning ("cannot change volume from keyboard shortcut: %s", error->message);
+      g_error_free (error);
+    }
+}
+
+static void
+on_volume_raise_key (const gchar *key, gpointer data)
+{
+  Ctl *c = data;
+  run_volume_key_command (c, "+5%");
+  c->sound_volume = MIN (c->sound_volume + 5, 150);
+  c->sound_muted = FALSE;
+  show_volume_osd (c);
+}
+
+static void
+on_volume_lower_key (const gchar *key, gpointer data)
+{
+  Ctl *c = data;
+  run_volume_key_command (c, "-5%");
+  c->sound_volume = c->sound_volume >= 5 ? c->sound_volume - 5 : 0;
+  show_volume_osd (c);
+}
+
+static void
+on_volume_mute_key (const gchar *key, gpointer data)
+{
+  Ctl *c = data;
+  gchar *argv[] = { c->pactl, "set-sink-mute", "@DEFAULT_SINK@", "toggle", NULL };
+  (void) key;
+  if (c->pactl != NULL && !c->disposed)
+    {
+      g_spawn_async (NULL, argv, NULL, G_SPAWN_SEARCH_PATH |
+                     G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+                     NULL, NULL, NULL, NULL);
+      c->sound_muted = !c->sound_muted;
+      show_volume_osd (c);
+    }
+}
+
+static void
+set_volume_key_bindings (Ctl *c, gboolean enabled)
+{
+  KeybinderHandler binders[] = {
+    on_volume_raise_key, on_volume_lower_key, on_volume_mute_key,
+    on_brightness_up_key, on_brightness_down_key
+  };
+  if (!GDK_IS_X11_DISPLAY (gdk_display_get_default ()))
+    return;
+  if (enabled)
+    {
+      keybinder_init ();
+      for (guint i = 0; i < G_N_ELEMENTS (media_keys); i++)
+        {
+          if (!c->media_key_bound[i] &&
+              ((i < 3 && c->pactl != NULL) ||
+               (i >= 3 && c->brightness_helper != NULL && c->pkexec != NULL &&
+                c->max_brightness > 0)))
+            {
+              c->media_key_bound[i] = keybinder_bind (media_keys[i], binders[i], c);
+              if (!c->media_key_bound[i])
+                g_warning ("cannot grab %s; another application may already handle this key",
+                           media_keys[i]);
+            }
+        }
+    }
+  else if (!enabled)
+    {
+      for (guint i = 0; i < G_N_ELEMENTS (media_keys); i++)
+        if (c->media_key_bound[i])
+          {
+            keybinder_unbind (media_keys[i], binders[i]);
+            c->media_key_bound[i] = FALSE;
+          }
+    }
+}
+#endif
 
 static gboolean
 icon_is_visible (Ctl *c, guint index, gboolean status_known)
@@ -112,8 +403,11 @@ ctl_unref (Ctl *c)
   if (--c->refs != 0)
     return;
   g_clear_object (&c->system_bus);
+  g_clear_object (&c->session_bus);
   g_clear_object (&c->cancel);
   g_free (c->pactl);
+  g_free (c->brightness_helper);
+  g_free (c->pkexec);
   g_free (c->wifi_access_point);
   g_free (c);
 }
@@ -213,15 +507,51 @@ update_panel_width (Ctl *c,
                     gint panel_size,
                     gint panel_thickness)
 {
-  guint item_count = icon_is_visible (c, 0, c->wifi_status_known) +
-                     icon_is_visible (c, 1, c->bluetooth_status_known) +
-                     icon_is_visible (c, 2, c->sound_status_known) +
-                     icon_is_visible (c, 3, c->battery_status_known);
+  gboolean visible[] = {
+    icon_is_visible (c, 0, c->wifi_status_known),
+    icon_is_visible (c, 1, c->bluetooth_status_known),
+    icon_is_visible (c, 2, c->sound_status_known),
+    icon_is_visible (c, 3, c->battery_status_known)
+  };
+  gint item_count = visible[0] + visible[1] + visible[2] + visible[3];
+  gboolean show_percent = visible[3] && c->show_battery_percent;
+  gint icon_size = xfce_panel_plugin_get_icon_size (c->plugin);
+  gint label_width = 0;
+  gint label_height = 0;
+  gint trailing_space = 0;
+  gint content_width;
+  gint item_width;
+  gint group_x;
   gint width;
 
-  if (item_count == 0)
-    item_count = 1;
-  width = panel_size * item_count + ICON_SPACING * (item_count - 1);
+  if (show_percent)
+    {
+      gint min_width = 0, natural_width = 0;
+      GtkRequisition natural_size;
+      gtk_widget_get_preferred_width (c->battery_percent_label,
+                                      &min_width, &natural_width);
+      gtk_widget_get_preferred_size (c->battery_percent_label, NULL,
+                                     &natural_size);
+      label_height = natural_size.height;
+      label_width = natural_width;
+      trailing_space = 8;
+    }
+  content_width = icon_size + label_width;
+  item_width = MAX (panel_size, content_width) + trailing_space;
+  gtk_image_set_pixel_size (GTK_IMAGE (c->battery_image), icon_size);
+  gtk_widget_set_size_request (c->battery_image, icon_size, icon_size);
+  gtk_widget_set_size_request (c->battery_item, item_width, panel_size);
+  group_x = MAX ((MAX (panel_size, content_width) - content_width) / 2, 0);
+  gtk_fixed_move (GTK_FIXED (c->battery_item), c->battery_percent_label,
+                  group_x, MAX ((panel_size - label_height) / 2, 0));
+  gtk_fixed_move (GTK_FIXED (c->battery_item), c->battery_image,
+                  show_percent ? group_x + label_width : group_x,
+                  (panel_size - icon_size) / 2 - 1);
+
+  width = panel_size * item_count + ICON_SPACING * MAX (item_count - 1, 0);
+  if (visible[3])
+    width += item_width - panel_size;
+  width = MAX (width, panel_size);
 
   gtk_widget_set_size_request (GTK_WIDGET (c->plugin), width,
                                panel_thickness);
@@ -246,8 +576,9 @@ update_status_visibility (Ctl *c)
                           visible[1]);
   gtk_widget_set_visible (gtk_widget_get_parent (c->sound_image),
                           visible[2]);
-  gtk_widget_set_visible (gtk_widget_get_parent (c->battery_image),
-                          visible[3]);
+  gtk_widget_set_visible (c->battery_item, visible[3]);
+  gtk_widget_set_visible (c->battery_percent_label,
+                          visible[3] && c->show_battery_percent);
   gtk_widget_set_visible (gtk_widget_get_parent (c->gear_image),
                           item_count == 0);
   update_panel_width (c, panel_size, panel_size);
@@ -332,10 +663,16 @@ set_battery_status (Ctl        *c,
     }
 
   if (!present)
-    set_status_icon (c->battery_image, missing,
-                     message ? message : "No battery detected");
+    {
+      gtk_label_set_text (GTK_LABEL (c->battery_percent_label), "");
+      set_status_icon (c->battery_image, missing,
+                       message ? message : "No battery detected");
+    }
   else
     {
+      gchar *percent_text = g_strdup_printf ("%.0f%%", percentage);
+      gtk_label_set_text (GTK_LABEL (c->battery_percent_label), percent_text);
+      g_free (percent_text);
       const gchar *state_text = charging ? " (charging)" :
                                 fully_charged ? " (fully charged)" : "";
       gchar *tooltip = g_strdup_printf ("Battery: %.0f%%%s", percentage,
@@ -1157,7 +1494,7 @@ toggle_popup (Ctl *c)
       c->manager = cc_manager_new ();
       cc_register_default_services (c->manager);
       cc_manager_start (c->manager);
-      c->popup = cc_popup_new (c->manager);
+      c->popup = cc_popup_new (c->manager, popup_settings_requested, c);
       win = GTK_WIDGET (cc_popup_window (c->popup));
       g_signal_connect (win, "hide", G_CALLBACK (on_popup_hide), c);
     }
@@ -1256,6 +1593,34 @@ on_visibility_changed (GtkComboBox *combo, gpointer data)
 }
 
 static void
+on_battery_percent_toggled (GtkToggleButton *button, gpointer data)
+{
+  Ctl *c = data;
+  gchar *property = g_strdup_printf ("/plugins/plugin-%d/battery-percent",
+                                     xfce_panel_plugin_get_unique_id (c->plugin));
+  c->show_battery_percent = gtk_toggle_button_get_active (button);
+  if (c->settings)
+    xfconf_channel_set_bool (c->settings, property, c->show_battery_percent);
+  g_free (property);
+  update_status_visibility (c);
+}
+
+static void
+on_volume_keys_toggled (GtkToggleButton *button, gpointer data)
+{
+  Ctl *c = data;
+  gchar *property = g_strdup_printf ("/plugins/plugin-%d/volume-keys",
+                                     xfce_panel_plugin_get_unique_id (c->plugin));
+  c->volume_keys_enabled = gtk_toggle_button_get_active (button);
+  if (c->settings)
+    xfconf_channel_set_bool (c->settings, property, c->volume_keys_enabled);
+#ifdef HAVE_KEYBINDER
+  set_volume_key_bindings (c, c->volume_keys_enabled);
+#endif
+  g_free (property);
+}
+
+static void
 on_configure_plugin (XfcePanelPlugin *plugin, Ctl *c)
 {
   GtkWidget *dialog, *content, *grid;
@@ -1308,9 +1673,56 @@ on_configure_plugin (XfcePanelPlugin *plugin, Ctl *c)
       g_free (property);
     }
 
+  {
+    GtkWidget *keys = gtk_check_button_new_with_label (
+        "Handle keyboard volume and brightness keys globally");
+    gchar *property = g_strdup_printf ("/plugins/plugin-%d/volume-keys",
+                                       xfce_panel_plugin_get_unique_id (c->plugin));
+    gboolean enabled = c->settings ?
+      xfconf_channel_get_bool (c->settings, property, TRUE) : TRUE;
+    gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (keys), enabled);
+#ifndef HAVE_KEYBINDER
+    gtk_widget_set_sensitive (keys, FALSE);
+    gtk_widget_set_tooltip_text (keys, "Install libkeybinder-3.0-dev and rebuild to enable global volume keys");
+#endif
+    g_signal_connect (keys, "toggled", G_CALLBACK (on_volume_keys_toggled), c);
+    gtk_grid_attach (GTK_GRID (grid), keys, 0, G_N_ELEMENTS (icon_names), 2, 1);
+    g_free (property);
+  }
+
+  {
+    GtkWidget *battery_percent = gtk_check_button_new_with_label (
+        "Show battery percentage in panel");
+    gchar *property = g_strdup_printf ("/plugins/plugin-%d/battery-percent",
+                                       xfce_panel_plugin_get_unique_id (c->plugin));
+    gboolean enabled = c->settings ?
+      xfconf_channel_get_bool (c->settings, property, TRUE) : TRUE;
+    gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (battery_percent), enabled);
+    g_signal_connect (battery_percent, "toggled",
+                      G_CALLBACK (on_battery_percent_toggled), c);
+    gtk_grid_attach (GTK_GRID (grid), battery_percent, 0,
+                     G_N_ELEMENTS (icon_names) + 1, 2, 1);
+    g_free (property);
+  }
+
   g_signal_connect (dialog, "response", G_CALLBACK (on_settings_dialog_response), c);
   g_signal_connect (dialog, "destroy", G_CALLBACK (on_settings_dialog_destroy), c);
   gtk_widget_show_all (dialog);
+}
+
+static void
+popup_settings_requested (gpointer data)
+{
+  gchar *argv[] = { "xfce4-settings-manager", NULL };
+  GError *error = NULL;
+  (void) data;
+
+  if (!g_spawn_async (NULL, argv, NULL, G_SPAWN_SEARCH_PATH,
+                      NULL, NULL, NULL, &error))
+    {
+      g_warning ("Could not open XFCE System Settings: %s", error->message);
+      g_error_free (error);
+    }
 }
 
 static void
@@ -1336,7 +1748,6 @@ on_size_changed (XfcePanelPlugin *plugin, gint size, gpointer data)
   set_square_item_size (c->wifi_image, size, icon);
   set_square_item_size (c->bluetooth_image, size, icon);
   set_square_item_size (c->sound_image, size, icon);
-  set_square_item_size (c->battery_image, size, icon);
   set_square_item_size (c->gear_image, size, icon);
   update_panel_width (c, size, size);
   return TRUE;
@@ -1347,6 +1758,9 @@ on_free_data (XfcePanelPlugin *plugin, gpointer data)
 {
   Ctl *c = data;
   c->disposed = TRUE;
+#ifdef HAVE_KEYBINDER
+  set_volume_key_bindings (c, FALSE);
+#endif
   g_cancellable_cancel (c->cancel);
   if (c->pactl_subprocess)
     g_subprocess_force_exit (c->pactl_subprocess);
@@ -1373,6 +1787,7 @@ on_free_data (XfcePanelPlugin *plugin, gpointer data)
       if (c->owner_signal)
         g_dbus_connection_signal_unsubscribe (c->system_bus, c->owner_signal);
     }
+  g_clear_object (&c->session_bus);
   if (c->popup)
     {
       GtkWidget *win = GTK_WIDGET (cc_popup_window (c->popup));
@@ -1400,6 +1815,20 @@ construct (XfcePanelPlugin *plugin)
   c->cancel = g_cancellable_new ();
   if (xfconf_init (NULL))
     c->settings = xfconf_channel_get (SETTINGS_CHANNEL);
+  {
+    gchar *property = g_strdup_printf ("/plugins/plugin-%d/volume-keys",
+                                       xfce_panel_plugin_get_unique_id (plugin));
+    c->volume_keys_enabled = c->settings ?
+      xfconf_channel_get_bool (c->settings, property, TRUE) : TRUE;
+    g_free (property);
+  }
+  {
+    gchar *property = g_strdup_printf ("/plugins/plugin-%d/battery-percent",
+                                       xfce_panel_plugin_get_unique_id (plugin));
+    c->show_battery_percent = c->settings ?
+      xfconf_channel_get_bool (c->settings, property, TRUE) : TRUE;
+    g_free (property);
+  }
   for (guint i = 0; i < G_N_ELEMENTS (icon_names); i++)
     {
       gchar *property = g_strdup_printf ("/plugins/plugin-%d/%s-visibility",
@@ -1413,7 +1842,7 @@ construct (XfcePanelPlugin *plugin)
       g_free (property);
     }
   c->button = xfce_panel_create_toggle_button ();
-  gtk_widget_set_tooltip_text (c->button, "Quick Settings");
+  gtk_widget_set_tooltip_text (c->button, "Control Center");
 
   icons = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, ICON_SPACING);
   gtk_widget_set_halign (icons, GTK_ALIGN_CENTER);
@@ -1432,7 +1861,14 @@ construct (XfcePanelPlugin *plugin)
   items[0] = gtk_fixed_new ();
   items[1] = gtk_fixed_new ();
   items[2] = gtk_fixed_new ();
-  items[3] = gtk_fixed_new ();
+  c->battery_item = gtk_fixed_new ();
+  c->battery_percent_label = gtk_label_new ("");
+  gtk_label_set_width_chars (GTK_LABEL (c->battery_percent_label), 4);
+  gtk_label_set_max_width_chars (GTK_LABEL (c->battery_percent_label), 4);
+  gtk_widget_set_valign (c->battery_percent_label, GTK_ALIGN_CENTER);
+  gtk_fixed_put (GTK_FIXED (c->battery_item), c->battery_image, 0, 0);
+  gtk_fixed_put (GTK_FIXED (c->battery_item), c->battery_percent_label, 0, 0);
+  items[3] = c->battery_item;
   items[4] = gtk_fixed_new ();
   gtk_widget_set_tooltip_text (c->battery_image, "Battery status");
   gtk_widget_set_tooltip_text (c->wifi_image, "Wi-Fi status");
@@ -1446,7 +1882,8 @@ construct (XfcePanelPlugin *plugin)
   gtk_box_set_homogeneous (GTK_BOX (icons), FALSE);
   for (guint i = 0; i < G_N_ELEMENTS (images); i++)
     {
-      gtk_fixed_put (GTK_FIXED (items[i]), images[i], 0, 0);
+      if (i != 3)
+        gtk_fixed_put (GTK_FIXED (items[i]), images[i], 0, 0);
       gtk_box_pack_start (GTK_BOX (icons), items[i], FALSE, FALSE, 0);
     }
   gtk_container_add (GTK_CONTAINER (c->button), icons);
@@ -1460,7 +1897,6 @@ construct (XfcePanelPlugin *plugin)
   set_square_item_size (c->wifi_image, panel_size, icon_size);
   set_square_item_size (c->bluetooth_image, panel_size, icon_size);
   set_square_item_size (c->sound_image, panel_size, icon_size);
-  set_square_item_size (c->battery_image, panel_size, icon_size);
   set_square_item_size (c->gear_image, panel_size, icon_size);
   update_panel_width (c, panel_size, panel_size);
 
@@ -1474,6 +1910,10 @@ construct (XfcePanelPlugin *plugin)
   gtk_widget_show_all (GTK_WIDGET (plugin));
   update_status_visibility (c);
   start_sound_monitor (c);
+#ifdef HAVE_KEYBINDER
+  load_brightness_key_support (c);
+  set_volume_key_bindings (c, c->volume_keys_enabled);
+#endif
   g_bus_get (G_BUS_TYPE_SYSTEM, c->cancel, system_bus_ready, ctl_ref (c));
 }
 

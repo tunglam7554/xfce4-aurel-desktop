@@ -101,6 +101,7 @@ int panel_api_init(PanelApi *api) {
     LOAD(gtk_label_new, api->lib_gtk, "gtk_label_new");
     LOAD(gtk_label_set_text, api->lib_gtk, "gtk_label_set_text");
     LOAD(gtk_label_set_markup, api->lib_gtk, "gtk_label_set_markup");
+    LOAD(gtk_label_set_width_chars, api->lib_gtk, "gtk_label_set_width_chars");
     LOAD(gtk_label_set_xalign, api->lib_gtk, "gtk_label_set_xalign");
     LOAD(gtk_label_set_line_wrap, api->lib_gtk, "gtk_label_set_line_wrap");
     LOAD(gtk_label_set_line_wrap_mode, api->lib_gtk, "gtk_label_set_line_wrap_mode");

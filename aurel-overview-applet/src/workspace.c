@@ -3,6 +3,7 @@
 #include "drag_drop.h"
 #include <gdk/gdkx.h>
 #include <math.h>
+#include <string.h>
 #include <xfconf/xfconf.h>
 
 #define NAMES_PROP "/general/workspace_names"
@@ -23,6 +24,7 @@ struct _WorkspaceStrip {
   gint                   pending_delete_index;
   gint                   pending_delete_count;
   gboolean               deleting;
+  gulong                 pending_window_xid;
   WorkspaceSelectedFunc  sel_cb;
   WorkspaceActivatedFunc act_cb;
   gpointer               data;
@@ -32,18 +34,21 @@ struct _WorkspaceStrip {
   gint                   monitor;
   WorkspacePreviewFunc   preview_fn;
   gpointer               preview_data;
+  GHashTable            *wp_cache;     /* "dim|path" -> cairo_surface_t (owned) */
+  gboolean               built;        /* cards match built_count/card_w */
+  gint                   built_count;
 };
 
 typedef struct {
   WorkspaceStrip *strip;
-  gint            index;      /* -1 = "New Desktop" tile */
+  gint            index;      /* -1 = "New Workspace" tile */
   GtkWidget      *shell;
   GtkWidget      *name;
   GtkWidget      *surface;
   GtkWidget      *close_btn;
   GtkWidget      *revealer;
   GtkWidget      *width_revealer;
-  GdkPixbuf      *wallpaper;
+  cairo_surface_t *wallpaper;        /* own reference, reduced size */
   gboolean        wallpaper_loaded;
 } Card;
 
@@ -54,13 +59,13 @@ static void request_delete   (WorkspaceStrip *s, gint index);
 static void card_menu_popup  (Card *c, const GdkEvent *ev, GtkWidget *anchor);
 static void finish_workspace_delete (WorkspaceStrip *s);
 static gboolean delete_verify_cb (gpointer data);
+static void select_index (WorkspaceStrip *s, gint index);
 
 static void
 card_free (gpointer data)
 {
   Card *c = data;
-  if (c->wallpaper != NULL)
-    g_object_unref (c->wallpaper);
+  g_clear_pointer (&c->wallpaper, cairo_surface_destroy);
   g_free (c);
 }
 
@@ -93,20 +98,60 @@ animate_card_opacity (GtkWidget *widget, gboolean fade_in)
   gtk_widget_add_tick_callback (widget, card_opacity_tick, animation, g_free);
 }
 
-static GdkPixbuf *
-load_wallpaper_for_workspace (WorkspaceStrip *s, gint index)
+static gchar *
+find_wallpaper_path (WorkspaceStrip *s, gint index)
 {
   gint screen = GDK_SCREEN_XNUMBER (gdk_screen_get_default ());
+  const gint wallpaper_workspace = 0;
   gchar *base, *property = NULL, *path = NULL;
-  GError *err = NULL;
   const gchar *suffixes[] = { "last-image", "image-path", NULL };
   gint i;
 
   if (s->desktop_chan == NULL || index < 0)
     return NULL;
 
+  /* XFCE stores the active connector wallpaper under workspace0. Use that
+   * path for every overview workspace so they all show the same desktop
+   * wallpaper, regardless of the overview workspace being previewed. */
+  {
+    gchar *screen_base = g_strdup_printf ("/backdrop/screen%d", screen);
+    GHashTable *props = xfconf_channel_get_properties (s->desktop_chan, screen_base);
+    const gchar *workspace_suffixes[] = { "last-image", "image-path", NULL };
+    gint suffix_index;
+
+    for (suffix_index = 0; props != NULL &&
+         workspace_suffixes[suffix_index] != NULL && path == NULL; suffix_index++)
+      {
+        gchar *workspace_suffix = g_strdup_printf ("/workspace%d/%s", wallpaper_workspace,
+                                                    workspace_suffixes[suffix_index]);
+        GHashTableIter iter;
+        gpointer key;
+
+        g_hash_table_iter_init (&iter, props);
+        while (g_hash_table_iter_next (&iter, &key, NULL))
+          {
+            const gchar *candidate = key;
+            if (g_str_has_prefix (candidate, screen_base) &&
+                strstr (candidate, "/monitor") != NULL &&
+                g_str_has_suffix (candidate, workspace_suffix))
+              {
+                path = xfconf_channel_get_string (s->desktop_chan, candidate, NULL);
+                if (path != NULL && *path != '\0')
+                  break;
+                g_clear_pointer (&path, g_free);
+              }
+          }
+        g_free (workspace_suffix);
+      }
+    if (props != NULL)
+      g_hash_table_unref (props);
+    g_free (screen_base);
+  }
+  if (path != NULL)
+    return path;
+
   base = g_strdup_printf ("/backdrop/screen%d/monitor%d/workspace%d",
-                          screen, s->monitor, index);
+                          screen, s->monitor, wallpaper_workspace);
   for (i = 0; suffixes[i] != NULL && path == NULL; i++)
     {
       g_free (property);
@@ -139,56 +184,100 @@ load_wallpaper_for_workspace (WorkspaceStrip *s, gint index)
     }
   g_free (property);
 
-  if (path == NULL || *path == '\0')
+  if (path != NULL && *path == '\0')
+    g_clear_pointer (&path, g_free);
+  return path;
+}
+
+/* Decode a wallpaper ONCE, straight to a small size (JPEG/PNG loaders can
+ * decode at reduced size), and keep it as an opaque cairo image surface.
+ * Cards and the blurred backdrop then draw from this tiny cached surface
+ * instead of re-decoding a full-resolution file on every open / redraw. */
+static cairo_surface_t *
+wallpaper_surface_for_path (WorkspaceStrip *s, const gchar *path, gint dim)
+{
+  gchar *key = g_strdup_printf ("%d|%s", dim, path);
+  gpointer found = NULL;
+  cairo_surface_t *surf;
+
+  if (g_hash_table_lookup_extended (s->wp_cache, key, NULL, &found))
     {
-      g_free (path);
-      return NULL;
+      g_free (key);
+      return found;   /* may be NULL: a previous decode failed, don't retry */
     }
 
   {
-    GdkPixbuf *wallpaper = gdk_pixbuf_new_from_file (path, &err);
-    if (wallpaper == NULL)
-    {
-      g_warning ("workspace-overview: cannot load desktop wallpaper '%s': %s",
-                 path, err != NULL ? err->message : "unknown image error");
-      g_clear_error (&err);
-    }
-    g_free (path);
-    return wallpaper;
+    GError *err = NULL;
+    GdkPixbuf *pb = gdk_pixbuf_new_from_file_at_scale (path, dim, dim, TRUE, &err);
+
+    if (pb == NULL)
+      {
+        g_warning ("workspace-overview: cannot load desktop wallpaper '%s': %s",
+                   path, err != NULL ? err->message : "unknown image error");
+        g_clear_error (&err);
+        surf = NULL;
+      }
+    else
+      {
+        gint w = gdk_pixbuf_get_width (pb), h = gdk_pixbuf_get_height (pb);
+        cairo_t *cr;
+
+        surf = cairo_image_surface_create (CAIRO_FORMAT_RGB24, w, h);
+        cr = cairo_create (surf);
+        cairo_set_source_rgb (cr, 0, 0, 0);
+        cairo_paint (cr);
+        gdk_cairo_set_source_pixbuf (cr, pb, 0, 0);
+        cairo_paint (cr);
+        cairo_destroy (cr);
+        g_object_unref (pb);
+      }
   }
+
+  if (g_hash_table_size (s->wp_cache) >= 24)   /* slideshow: keep it bounded */
+    g_hash_table_remove_all (s->wp_cache);
+  g_hash_table_insert (s->wp_cache, key, surf);
+  return surf;
 }
 
-GdkPixbuf *
-workspace_strip_load_wallpaper (WorkspaceStrip *s, gint index)
+cairo_surface_t *
+workspace_strip_wallpaper (WorkspaceStrip *s, gint index, gint max_dim)
 {
-  return s != NULL ? load_wallpaper_for_workspace (s, index) : NULL;
-}
+  gchar *path;
+  cairo_surface_t *surf;
 
-static GdkPixbuf *
-load_wallpaper (Card *c)
-{
-  c->wallpaper = load_wallpaper_for_workspace (c->strip, c->index);
-  return c->wallpaper;
+  if (s == NULL || s->wp_cache == NULL)
+    return NULL;
+  path = find_wallpaper_path (s, index);
+  if (path == NULL)
+    return NULL;
+  surf = wallpaper_surface_for_path (s, path, CLAMP (max_dim, 16, 2048));
+  g_free (path);
+  return surf;
 }
 
 static void
-draw_wallpaper (Card *c, cairo_t *cr, gint width, gint height)
+draw_wallpaper (Card *c, GtkWidget *widget, cairo_t *cr, gint width, gint height)
 {
-  GdkPixbuf *pixbuf;
+  cairo_surface_t *surf;
   gint pw, ph;
   double scale, dw, dh;
 
   if (!c->wallpaper_loaded)
     {
-      load_wallpaper (c);
+      /* 2x the card size keeps downscaling smooth without holding a big image. */
+      gint sf = MAX (1, gtk_widget_get_scale_factor (widget));
+      cairo_surface_t *cached = workspace_strip_wallpaper (c->strip, c->index,
+                                  MAX (width, height) * sf * 2);
+
+      c->wallpaper = cached != NULL ? cairo_surface_reference (cached) : NULL;
       c->wallpaper_loaded = TRUE;
     }
-  pixbuf = c->wallpaper;
-  if (pixbuf == NULL)
+  surf = c->wallpaper;
+  if (surf == NULL)
     return;
 
-  pw = gdk_pixbuf_get_width (pixbuf);
-  ph = gdk_pixbuf_get_height (pixbuf);
+  pw = cairo_image_surface_get_width (surf);
+  ph = cairo_image_surface_get_height (surf);
   scale = MAX ((double) width / pw, (double) height / ph);
   dw = pw * scale;
   dh = ph * scale;
@@ -198,36 +287,43 @@ draw_wallpaper (Card *c, cairo_t *cr, gint width, gint height)
   cairo_clip (cr);
   cairo_translate (cr, (width - dw) / 2.0, (height - dh) / 2.0);
   cairo_scale (cr, scale, scale);
-  gdk_cairo_set_source_pixbuf (cr, pixbuf, 0, 0);
+  cairo_set_source_surface (cr, surf, 0, 0);
+  cairo_pattern_set_filter (cairo_get_source (cr), CAIRO_FILTER_GOOD);
+  cairo_pattern_set_extend (cairo_get_source (cr), CAIRO_EXTEND_PAD);
   cairo_paint (cr);
   cairo_restore (cr);
+}
+
+static void
+invalidate_card_wallpapers (WorkspaceStrip *s)
+{
+  GList *children = gtk_container_get_children (GTK_CONTAINER (s->box)), *l;
+
+  for (l = children; l != NULL; l = l->next)
+    {
+      Card *c = g_object_get_data (G_OBJECT (l->data), "card");
+      if (c != NULL)
+        {
+          g_clear_pointer (&c->wallpaper, cairo_surface_destroy);
+          c->wallpaper_loaded = FALSE;
+          gtk_widget_queue_draw (c->surface);
+        }
+    }
+  g_list_free (children);
 }
 
 static void
 on_backdrop_changed (XfconfChannel *channel, const gchar *property,
                      const GValue *value, WorkspaceStrip *s)
 {
-  GList *children, *l;
   (void) channel;
   (void) property;
   (void) value;
 
-  children = gtk_container_get_children (GTK_CONTAINER (s->box));
-  for (l = children; l != NULL; l = l->next)
-    {
-      Card *c = g_object_get_data (G_OBJECT (l->data), "card");
-      if (c != NULL)
-        {
-          if (c->wallpaper != NULL)
-            {
-              g_object_unref (c->wallpaper);
-              c->wallpaper = NULL;
-            }
-          c->wallpaper_loaded = FALSE;
-          gtk_widget_queue_draw (c->surface);
-        }
-    }
-  g_list_free (children);
+  /* Cards drop their reference first, then the decoded images are flushed. */
+  invalidate_card_wallpapers (s);
+  g_hash_table_remove_all (s->wp_cache);
+  select_index (s, s->selected);
 }
 
 /* ---------- drawing ---------- */
@@ -240,10 +336,6 @@ on_preview_draw (GtkWidget *w, cairo_t *cr, gpointer data)
   gint index = c->index;
   gint W = gtk_widget_get_allocated_width (w);
   gint H = gtk_widget_get_allocated_height (w);
-  gchar *text = index < 0 ? g_strdup ("+") : g_strdup_printf ("%d", index + 1);
-  PangoLayout *layout = gtk_widget_create_pango_layout (w, text);
-  PangoFontDescription *fd = pango_font_description_from_string ("Sans Bold");
-  gint tw, th;
   gboolean drew = FALSE;
 
   utils_rounded_rect (cr, 0.5, 0.5, W - 1, H - 1, 8);
@@ -251,7 +343,7 @@ on_preview_draw (GtkWidget *w, cairo_t *cr, gpointer data)
   cairo_fill_preserve (cr);
 
   if (index >= 0)
-    draw_wallpaper (c, cr, W, H);
+    draw_wallpaper (c, w, cr, W, H);
 
   /* Miniature of the desktop's real windows (from the window grid). */
   if (index >= 0 && c->strip->preview_fn != NULL)
@@ -276,12 +368,20 @@ on_preview_draw (GtkWidget *w, cairo_t *cr, gpointer data)
   /* Empty desktop (or no preview source): big number / "+" placeholder. */
   if (!drew)
     {
+      gchar *text = index < 0 ? g_strdup ("+") : g_strdup_printf ("%d", index + 1);
+      PangoLayout *layout = gtk_widget_create_pango_layout (w, text);
+      PangoFontDescription *fd = pango_font_description_from_string ("Sans Bold");
+      gint tw, th;
+
       pango_font_description_set_absolute_size (fd, H * 0.4 * PANGO_SCALE);
       pango_layout_set_font_description (layout, fd);
       pango_layout_get_pixel_size (layout, &tw, &th);
       cairo_set_source_rgba (cr, 1, 1, 1, 0.55);
       cairo_move_to (cr, (W - tw) / 2.0, (H - th) / 2.0);
       pango_cairo_show_layout (cr, layout);
+      pango_font_description_free (fd);
+      g_object_unref (layout);
+      g_free (text);
     }
 
   utils_rounded_rect (cr, 0.5, 0.5, W - 1, H - 1, 8);
@@ -289,9 +389,6 @@ on_preview_draw (GtkWidget *w, cairo_t *cr, gpointer data)
   cairo_set_line_width (cr, 1);
   cairo_stroke (cr);
 
-  pango_font_description_free (fd);
-  g_object_unref (layout);
-  g_free (text);
   return TRUE;
 }
 
@@ -796,7 +893,7 @@ card_menu_popup (Card *c, const GdkEvent *ev, GtkWidget *anchor)
   MenuCtx *m;
 
   if (c->index < 0)
-    return; /* the New Desktop tile has no menu */
+    return; /* the New Workspace tile has no menu */
   menu = gtk_menu_new ();
   m = g_new0 (MenuCtx, 1);
   m->s = s;
@@ -886,6 +983,8 @@ card_drag_accept (gulong xid, gpointer data)
 {
   Card *c = data;
   WnckWindow *w = wnck_handle_get_window (utils_wnck_handle (), xid);          /* NULL if it vanished */
+  if (c->index < 0)
+    return w != NULL && c->strip->pending_window_xid == 0;
   WnckWorkspace *ws = wnck_screen_get_workspace (c->strip->screen, c->index);
 
   /* Pinned (all-desktop) windows count as already being here: left alone. */
@@ -897,10 +996,21 @@ card_drag_drop (gulong xid, gpointer data)
 {
   Card *c = data;
   WnckWindow *w = wnck_handle_get_window (utils_wnck_handle (), xid);
-  WnckWorkspace *ws = wnck_screen_get_workspace (c->strip->screen, c->index);
+  WnckWorkspace *ws;
   MoveCheck *m;
 
-  if (w == NULL || ws == NULL)
+  if (w == NULL)
+    return FALSE;
+  if (c->index < 0)
+    {
+      if (c->strip->pending_window_xid != 0)
+        return FALSE;
+      c->strip->pending_window_xid = xid;
+      create_workspace (c->strip);
+      return TRUE;
+    }
+  ws = wnck_screen_get_workspace (c->strip->screen, c->index);
+  if (ws == NULL)
     return FALSE;
   /* Keeps minimized/maximized state: only _NET_WM_DESKTOP changes. */
   wnck_window_move_to_workspace (w, ws);
@@ -998,6 +1108,7 @@ make_card (WorkspaceStrip *s, gint index, const gchar *name)
     }
   else
     {
+      drag_drop_dest_attach (eb, card_drag_accept, card_drag_drop, c);
       g_signal_connect (eb, "key-press-event", G_CALLBACK (on_tile_key), c);
       g_signal_connect (eb, "enter-notify-event", G_CALLBACK (on_card_enter), c);
       g_signal_connect (eb, "leave-notify-event", G_CALLBACK (on_card_leave), c);
@@ -1094,6 +1205,22 @@ append_created_workspace (WorkspaceStrip *s)
   gtk_revealer_set_reveal_child (GTK_REVEALER (c->revealer), TRUE);
   gtk_revealer_set_reveal_child (GTK_REVEALER (c->width_revealer), TRUE);
   animate_card_opacity (card, TRUE);
+  if (s->pending_window_xid != 0)
+    {
+      gulong xid = s->pending_window_xid;
+      WnckWindow *window = wnck_handle_get_window (utils_wnck_handle (), xid);
+
+      s->pending_window_xid = 0;
+      if (window != NULL)
+        {
+          MoveCheck *m;
+          wnck_window_move_to_workspace (window, ws);
+          m = g_new0 (MoveCheck, 1);
+          m->xid = xid;
+          m->index = n - 1;
+          g_timeout_add (500, verify_move, m);
+        }
+    }
   s->select_new = FALSE;
   select_index (s, n - 1);
   workspace_strip_focus_selected (s);
@@ -1122,7 +1249,7 @@ rebuild (WorkspaceStrip *s)
       gtk_box_pack_start (GTK_BOX (s->box), card, FALSE, FALSE, 0);
     }
   gtk_box_pack_start (GTK_BOX (s->box),
-                      make_card (s, -1, "New Desktop"), FALSE, FALSE, 0);
+                      make_card (s, -1, "New Workspace"), FALSE, FALSE, 0);
   gtk_widget_show_all (s->box);
   if (new_card != NULL)
     {
@@ -1137,6 +1264,8 @@ rebuild (WorkspaceStrip *s)
       s->selected = n - 1;
       s->select_new = FALSE;
     }
+  s->built = TRUE;
+  s->built_count = n;
   s->selected = CLAMP (s->selected, 0, MAX (n - 1, 0));
   select_index (s, s->selected);
 
@@ -1213,6 +1342,8 @@ workspace_strip_new (WorkspaceSelectedFunc sel_cb,
   s->act_cb = act_cb;
   s->data = data;
   s->card_w = 200;
+  s->wp_cache = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
+                                       (GDestroyNotify) cairo_surface_destroy);
 
   {
     GError *err = NULL;
@@ -1259,20 +1390,55 @@ void
 workspace_strip_reset (WorkspaceStrip *s, gint card_width)
 {
   WnckWorkspace *active;
+  gboolean reuse;
+
+  reuse = s->built && s->card_w == card_width && !s->deleting &&
+          s->idle_id == 0 && s->delete_animation_id == 0 &&
+          s->built_count == wnck_screen_get_workspace_count (s->screen);
 
   s->card_w = card_width;
   wnck_screen_force_update (s->screen);
   active = wnck_screen_get_active_workspace (s->screen);
   s->selected = active ? wnck_workspace_get_number (active) : 0;
-  rebuild (s);
+
+  if (reuse)
+    {
+      /* Same desktops, same size: keep the existing cards instead of
+       * destroying and rebuilding every widget on each open. Cards are told
+       * about desktop create/destroy/rename by libwnck, even while hidden.
+       * Leave-notify never arrives while the overlay is hidden, so clear
+       * leftover hover state. */
+      GList *children = gtk_container_get_children (GTK_CONTAINER (s->box)), *l;
+
+      for (l = children; l != NULL; l = l->next)
+        {
+          Card *c = g_object_get_data (G_OBJECT (l->data), "card");
+          if (c == NULL)
+            continue;
+          gtk_style_context_remove_class (gtk_widget_get_style_context (c->surface),
+                                          "hovered");
+          if (c->close_btn != NULL)
+            gtk_widget_hide (c->close_btn);
+        }
+      g_list_free (children);
+      select_index (s, s->selected);   /* styles, redraw, notify selection */
+    }
+  else
+    rebuild (s);
   workspace_strip_focus_selected (s);   /* arrow keys work immediately */
 }
 
 void
 workspace_strip_set_monitor (WorkspaceStrip *s, gint monitor)
 {
-  if (s != NULL)
-    s->monitor = MAX (monitor, 0);
+  if (s == NULL)
+    return;
+  monitor = MAX (monitor, 0);
+  if (monitor != s->monitor)
+    {
+      s->monitor = monitor;
+      invalidate_card_wallpapers (s);
+    }
 }
 
 void
@@ -1393,5 +1559,7 @@ workspace_strip_free (WorkspaceStrip *s)
     g_signal_handlers_disconnect_by_data (s->desktop_chan, s);
   if (s->xfconf_up)
     xfconf_shutdown ();
+  if (s->wp_cache != NULL)
+    g_hash_table_destroy (s->wp_cache);
   g_free (s);
 }

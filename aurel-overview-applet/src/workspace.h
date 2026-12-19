@@ -24,9 +24,11 @@ GtkWidget      *workspace_strip_widget (WorkspaceStrip *strip);
 /* Rebuild cards at the given width and select the active workspace. */
 void            workspace_strip_reset  (WorkspaceStrip *strip, gint card_width);
 void            workspace_strip_set_monitor (WorkspaceStrip *strip, gint monitor);
-/* Load the configured wallpaper for a workspace; returns a pixbuf reference. */
-GdkPixbuf      *workspace_strip_load_wallpaper (WorkspaceStrip *strip,
-                                                gint index);
+/* Wallpaper of a workspace, decoded once at a reduced size (longest side
+ * <= max_dim) and cached. The surface is BORROWED from the cache: take a
+ * reference (cairo_surface_reference) if you keep it. NULL if none. */
+cairo_surface_t *workspace_strip_wallpaper (WorkspaceStrip *strip,
+                                            gint index, gint max_dim);
 void            workspace_strip_activate_selected (WorkspaceStrip *strip);
 void            workspace_strip_free   (WorkspaceStrip *strip);
 

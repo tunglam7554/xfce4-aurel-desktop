@@ -15,6 +15,14 @@ WnckHandle *utils_wnck_handle (void);
  * menu opens at the pointer, otherwise next to the anchor widget (keyboard). */
 void utils_menu_popup (GtkWidget *menu, const GdkEvent *ev, GtkWidget *anchor);
 
+/* Application icon of a window taken from the SYSTEM icon theme (via the
+ * app's .desktop file, matched by WM_CLASS / StartupWMClass), at `size`
+ * logical pixels for `scale` (HiDPI). Falls back to the icon the window
+ * itself provides (_NET_WM_ICON). Returned pixbuf is BORROWED: owned by an
+ * internal cache that is flushed when the icon theme or the installed
+ * applications change. May return NULL. */
+GdkPixbuf *utils_window_icon (WnckWindow *win, gint size, gint scale);
+
 void utils_rounded_rect (cairo_t *cr, double x, double y, double w, double h, double r);
 
 #endif

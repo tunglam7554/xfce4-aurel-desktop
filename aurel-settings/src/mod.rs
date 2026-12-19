@@ -1,0 +1,42 @@
+//! Page registry.
+//!
+//! To add a page:
+//!   1. create `src/pages/<name>.rs` with `pub fn build(body: &gtk::Box)`
+//!   2. add `mod <name>;` below
+//!   3. point the page's `build:` in `PAGES` at `<name>::build`
+
+mod about;
+mod appearance;
+mod desktop;
+mod desktop_config;
+mod placeholder;
+
+pub struct Page {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub icon: &'static str,
+    pub group: &'static str,
+    pub description: &'static str,
+    /// Fills the scrollable page body and may register page navigation actions.
+    pub build: fn(&gtk::Box, crate::widgets::PageHeader),
+}
+
+const DESC: &str = "Make this part of your desktop feel right.";
+
+pub const PAGES: &[Page] = &[
+    Page { id: "network", name: "Network", icon: "network-wireless-symbolic", group: "CONNECTIVITY", description: DESC, build: placeholder::build },
+    Page { id: "bluetooth", name: "Bluetooth", icon: "bluetooth-symbolic", group: "CONNECTIVITY", description: DESC, build: placeholder::build },
+    Page { id: "appearance", name: "Appearance", icon: "user-desktop-symbolic", group: "PERSONALIZATION", description: DESC, build: appearance::build },
+    Page { id: "desktop", name: "Desktop", icon: "user-home-symbolic", group: "PERSONALIZATION", description: "", build: desktop::build },
+    Page { id: "panel", name: "Panel", icon: "view-grid-symbolic", group: "PERSONALIZATION", description: DESC, build: placeholder::build },
+    Page { id: "display", name: "Display", icon: "video-display-symbolic", group: "HARDWARE", description: DESC, build: placeholder::build },
+    Page { id: "keyboard", name: "Keyboard", icon: "input-keyboard-symbolic", group: "HARDWARE", description: DESC, build: placeholder::build },
+    Page { id: "mouse", name: "Mouse & Touchpad", icon: "input-mouse-symbolic", group: "HARDWARE", description: DESC, build: placeholder::build },
+    Page { id: "sound", name: "Sound", icon: "audio-volume-high-symbolic", group: "HARDWARE", description: DESC, build: placeholder::build },
+    Page { id: "notifications", name: "Notifications", icon: "preferences-system-notifications-symbolic", group: "SYSTEM", description: DESC, build: placeholder::build },
+    Page { id: "power", name: "Power", icon: "battery-good-symbolic", group: "SYSTEM", description: DESC, build: placeholder::build },
+    Page { id: "applications", name: "Applications", icon: "applications-system-symbolic", group: "SYSTEM", description: DESC, build: placeholder::build },
+    Page { id: "language", name: "Language & Region", icon: "preferences-desktop-locale-symbolic", group: "SYSTEM", description: DESC, build: placeholder::build },
+    Page { id: "datetime", name: "Date & Time", icon: "x-office-calendar-symbolic", group: "SYSTEM", description: DESC, build: placeholder::build },
+    Page { id: "about", name: "About", icon: "help-about-symbolic", group: "ABOUT", description: "Information about this device.", build: about::build },
+];

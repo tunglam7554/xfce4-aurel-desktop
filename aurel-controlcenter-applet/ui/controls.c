@@ -5,7 +5,9 @@ typedef enum {
   COMMAND_BRIGHTNESS_MAX,
   COMMAND_SET_BRIGHTNESS,
   COMMAND_VOLUME,
-  COMMAND_SET_VOLUME
+  COMMAND_SET_VOLUME,
+  COMMAND_MUTE_STATUS,
+  COMMAND_TOGGLE_MUTE
 } CommandKind;
 
 typedef struct {
@@ -16,6 +18,8 @@ typedef struct {
   GtkWidget   *volume;
   GtkWidget   *brightness_settings;
   GtkWidget   *volume_settings;
+  GtkWidget   *volume_mute_button;
+  GtkWidget   *volume_icon;
   gchar       *brightness_helper;
   gchar       *pkexec;
   gchar       *pactl;
@@ -23,6 +27,7 @@ typedef struct {
   gchar       *audio_mixer;
   gint         max_brightness;
   gint         brightness_level;
+  gboolean     volume_muted;
   guint        brightness_timeout;
   guint        volume_timeout;
 } CcControls;
@@ -31,6 +36,46 @@ typedef struct {
   CcControls  *controls;
   CommandKind  kind;
 } CommandData;
+
+static void run_command (CcControls *controls,
+                         CommandKind kind,
+                         const gchar *program,
+                         const gchar *arg1,
+                         const gchar *arg2,
+                         const gchar *arg3);
+
+static void
+update_volume_icon (CcControls *controls)
+{
+  const gchar *icon_name;
+  guint value = (guint) gtk_range_get_value (GTK_RANGE (controls->volume));
+
+  if (controls->volume_muted)
+    icon_name = "audio-volume-muted-symbolic";
+  else if (value <= 33)
+    icon_name = "audio-volume-low-symbolic";
+  else if (value <= 66)
+    icon_name = "audio-volume-medium-symbolic";
+  else
+    icon_name = "audio-volume-high-symbolic";
+
+  gtk_image_set_from_icon_name (GTK_IMAGE (controls->volume_icon), icon_name,
+                                GTK_ICON_SIZE_MENU);
+  gtk_widget_set_tooltip_text (controls->volume_mute_button,
+                               controls->volume_muted ? "Unmute" : "Mute");
+}
+
+static void
+volume_mute_clicked (GtkButton *button,
+                     gpointer   user_data)
+{
+  CcControls *controls = user_data;
+
+  if (controls->pactl == NULL || controls->disposed)
+    return;
+  run_command (controls, COMMAND_TOGGLE_MUTE, controls->pactl,
+               "set-sink-mute", "@DEFAULT_SINK@", "toggle");
+}
 
 static CcControls *
 controls_ref (CcControls *controls)
@@ -209,9 +254,23 @@ command_done (GObject      *source,
           gtk_widget_set_sensitive (controls->volume, TRUE);
           gtk_widget_set_tooltip_text (controls->volume, "Volume");
           set_scale_value (controls, controls->volume, value);
+          update_volume_icon (controls);
         }
       else
         set_control_error (controls->volume, "Could not read the audio volume");
+      break;
+
+    case COMMAND_MUTE_STATUS:
+      if (stdout_text && strstr (stdout_text, "Mute: ") != NULL)
+        {
+          controls->volume_muted = strstr (stdout_text, "Mute: yes") != NULL;
+          update_volume_icon (controls);
+        }
+      break;
+
+    case COMMAND_TOGGLE_MUTE:
+      run_command (controls, COMMAND_MUTE_STATUS, controls->pactl,
+                   "get-sink-mute", "@DEFAULT_SINK@", NULL);
       break;
 
     case COMMAND_SET_BRIGHTNESS:
@@ -325,6 +384,7 @@ volume_changed (GtkRange *range,
 
   if (controls->updating || controls->disposed)
     return;
+  update_volume_icon (controls);
   if (controls->volume_timeout)
     g_source_remove (controls->volume_timeout);
   controls->volume_timeout = g_timeout_add (120, apply_volume, controls);
@@ -368,17 +428,41 @@ static GtkWidget *
 make_slider (const gchar *icon_name,
              const gchar *tooltip,
              const gchar *settings_tooltip,
+             gboolean     clickable_icon,
+             GtkWidget **icon_button_out,
+             GtkWidget **icon_image_out,
              GtkWidget **scale_out,
              GtkWidget **settings_out)
 {
-  GtkWidget *row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 10);
-  GtkWidget *icon = gtk_image_new_from_icon_name (icon_name, GTK_ICON_SIZE_MENU);
+  GtkWidget *row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
+  GtkWidget *icon_image = gtk_image_new_from_icon_name (icon_name,
+                                                        GTK_ICON_SIZE_MENU);
+  GtkWidget *icon = icon_image;
   GtkWidget *scale = gtk_scale_new_with_range (GTK_ORIENTATION_HORIZONTAL, 0, 100, 1);
   GtkWidget *settings = gtk_button_new_from_icon_name ("go-next-symbolic",
                                                         GTK_ICON_SIZE_MENU);
 
-  gtk_widget_set_tooltip_text (icon, tooltip);
-  gtk_widget_set_size_request (icon, 20, -1);
+  gtk_widget_set_size_request (icon_image, 20, -1);
+  if (clickable_icon)
+    {
+      icon = gtk_button_new ();
+      gtk_button_set_relief (GTK_BUTTON (icon), GTK_RELIEF_NONE);
+      gtk_widget_set_size_request (icon, 24, 24);
+      gtk_widget_set_tooltip_text (icon, tooltip);
+      gtk_container_add (GTK_CONTAINER (icon), icon_image);
+      if (icon_button_out)
+        *icon_button_out = icon;
+      if (icon_image_out)
+        *icon_image_out = icon_image;
+    }
+  else
+    {
+      icon = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
+      gtk_widget_set_size_request (icon, 24, 24);
+      gtk_widget_set_tooltip_text (icon, tooltip);
+      gtk_box_pack_start (GTK_BOX (icon), icon_image, TRUE, FALSE, 0);
+      gtk_widget_set_valign (icon_image, GTK_ALIGN_CENTER);
+    }
   gtk_box_pack_start (GTK_BOX (row), icon, FALSE, FALSE, 0);
   gtk_scale_set_draw_value (GTK_SCALE (scale), TRUE);
   gtk_scale_set_digits (GTK_SCALE (scale), 0);
@@ -389,6 +473,7 @@ make_slider (const gchar *icon_name,
   gtk_box_pack_start (GTK_BOX (row), scale, TRUE, TRUE, 0);
   gtk_button_set_relief (GTK_BUTTON (settings), GTK_RELIEF_NONE);
   gtk_widget_set_size_request (settings, 24, 24);
+  gtk_widget_set_margin_start (settings, 10);
   gtk_widget_set_tooltip_text (settings, settings_tooltip);
   gtk_box_pack_start (GTK_BOX (row), settings, FALSE, FALSE, 0);
   *scale_out = scale;
@@ -416,10 +501,14 @@ cc_controls_new (void)
   GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 4);
   GtkWidget *brightness_row = make_slider ("display-brightness-symbolic",
                                             "Brightness", "Open Power Manager",
+                                            TRUE, NULL, NULL,
                                             &controls->brightness,
                                             &controls->brightness_settings);
   GtkWidget *volume_row = make_slider ("audio-volume-high-symbolic", "Volume",
-                                       "Open Audio Mixer", &controls->volume,
+                                       "Open Audio Mixer", TRUE,
+                                       &controls->volume_mute_button,
+                                       &controls->volume_icon,
+                                       &controls->volume,
                                        &controls->volume_settings);
 
   controls->refs = 1;
@@ -436,6 +525,8 @@ cc_controls_new (void)
                     G_CALLBACK (brightness_changed), controls);
   g_signal_connect (controls->volume, "value-changed",
                     G_CALLBACK (volume_changed), controls);
+  g_signal_connect (controls->volume_mute_button, "clicked",
+                    G_CALLBACK (volume_mute_clicked), controls);
   g_signal_connect (controls->brightness_settings, "clicked",
                     G_CALLBACK (open_settings_app), NULL);
   g_signal_connect (controls->volume_settings, "clicked",
@@ -484,10 +575,19 @@ cc_controls_new (void)
     }
 
   if (controls->pactl == NULL)
-    set_control_error (controls->volume, "Install pactl to control audio volume");
+    {
+      set_control_error (controls->volume, "Install pactl to control audio volume");
+      gtk_widget_set_sensitive (controls->volume_mute_button, FALSE);
+      gtk_widget_set_tooltip_text (controls->volume_mute_button,
+                                   "Install pactl to control audio volume");
+    }
   else
-    run_command (controls, COMMAND_VOLUME, controls->pactl,
-                 "get-sink-volume", "@DEFAULT_SINK@", NULL);
+    {
+      run_command (controls, COMMAND_VOLUME, controls->pactl,
+                   "get-sink-volume", "@DEFAULT_SINK@", NULL);
+      run_command (controls, COMMAND_MUTE_STATUS, controls->pactl,
+                   "get-sink-mute", "@DEFAULT_SINK@", NULL);
+    }
 
   gtk_widget_show_all (box);
   return box;
@@ -512,6 +612,10 @@ cc_controls_refresh (GtkWidget *widget)
                    controls->brightness_helper, "--get-brightness", NULL, NULL);
     }
   if (controls->pactl)
-    run_command (controls, COMMAND_VOLUME, controls->pactl,
-                 "get-sink-volume", "@DEFAULT_SINK@", NULL);
+    {
+      run_command (controls, COMMAND_VOLUME, controls->pactl,
+                   "get-sink-volume", "@DEFAULT_SINK@", NULL);
+      run_command (controls, COMMAND_MUTE_STATUS, controls->pactl,
+                   "get-sink-mute", "@DEFAULT_SINK@", NULL);
+    }
 }

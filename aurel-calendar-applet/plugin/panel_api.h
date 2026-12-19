@@ -106,6 +106,7 @@ typedef struct {
     void *(*gtk_label_new)(const char *str);
     void (*gtk_label_set_text)(void *label, const char *str);
     void (*gtk_label_set_markup)(void *label, const char *str);
+    void (*gtk_label_set_width_chars)(void *label, gint n_chars);
     void (*gtk_label_set_xalign)(void *label, float xalign);
     void (*gtk_label_set_line_wrap)(void *label, gboolean wrap);
     void (*gtk_label_set_line_wrap_mode)(void *label, int wrap_mode);

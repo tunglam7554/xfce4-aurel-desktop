@@ -230,6 +230,19 @@ static void on_popup_style_updated(void *widget, gpointer data) {
 
 /* ---------- Panel & Clock Refresh ---------- */
 
+static int panel_clock_width_chars(const AppletSettings *settings) {
+    int time_chars = settings->use_24h
+        ? (settings->show_seconds_panel ? 8 : 5)
+        : (settings->show_seconds_panel ? 11 : 8);
+
+    switch (settings->panel_preset) {
+    case 1: return time_chars + 9;  /* time • month day */
+    case 2: return time_chars + 11; /* year-month-day time */
+    case 3: return time_chars;
+    default: return time_chars + 13; /* weekday, month day  time */
+    }
+}
+
 static void refresh_panel_and_clock(CalendarPlugin *ctx) {
     time_t now_ts = time(NULL);
     struct tm tm_now;
@@ -248,6 +261,8 @@ static void refresh_panel_and_clock(CalendarPlugin *ctx) {
     /* Panel clock text */
     char panel_fmt[64];
     cal_resolve_panel_strftime(&ctx->settings, panel_fmt, sizeof(panel_fmt));
+    ctx->api.gtk_label_set_width_chars(
+        ctx->panel_label, panel_clock_width_chars(&ctx->settings));
     char panel_time[128];
     if (strftime(panel_time, sizeof(panel_time), panel_fmt, &tm_now) == 0) {
         strftime(panel_time, sizeof(panel_time), "%a, %b %d  %H:%M", &tm_now);
@@ -1305,11 +1320,10 @@ static void on_realize(void *plugin, gpointer data) {
 
     int orientation = ctx->api.xfce_panel_plugin_get_orientation(plugin);
     ctx->panel_btn = ctx->api.xfce_panel_create_toggle_button();
-    ctx->panel_box = ctx->api.gtk_box_new(orientation, 6);
-    ctx->api.gtk_widget_set_margin_start(ctx->panel_box, 8);
-    ctx->api.gtk_widget_set_margin_end(ctx->panel_box, 4);
+    ctx->panel_box = ctx->api.gtk_box_new(orientation, 0);
     ctx->panel_icon = ctx->api.gtk_image_new_from_icon_name("x-office-calendar-symbolic", 4);
     ctx->panel_label = ctx->api.gtk_label_new("");
+    ctx->api.gtk_widget_set_margin_end(ctx->panel_icon, 6);
     ctx->panel_notification_icon = ctx->api.gtk_image_new_from_icon_name(
         "notification-symbolic", 4);
     ctx->api.gtk_widget_set_opacity(ctx->panel_notification_icon, 0.0);
@@ -1319,8 +1333,13 @@ static void on_realize(void *plugin, gpointer data) {
     ctx->api.gtk_widget_set_valign(ctx->panel_icon, CAL_ALIGN_CENTER);
     ctx->api.gtk_widget_set_halign(ctx->panel_label, CAL_ALIGN_CENTER);
     ctx->api.gtk_widget_set_valign(ctx->panel_label, CAL_ALIGN_CENTER);
+    ctx->api.gtk_label_set_xalign(ctx->panel_label, 0.5f);
+    ctx->api.gtk_widget_set_margin_start(ctx->panel_label, 2);
+    ctx->api.gtk_widget_set_margin_end(ctx->panel_label, 2);
     ctx->api.gtk_widget_set_halign(ctx->panel_notification_icon, CAL_ALIGN_CENTER);
     ctx->api.gtk_widget_set_valign(ctx->panel_notification_icon, CAL_ALIGN_CENTER);
+    ctx->api.gtk_widget_set_margin_start(ctx->panel_notification_icon, 4);
+    ctx->api.gtk_widget_set_margin_end(ctx->panel_notification_icon, 4);
     ctx->api.gtk_widget_set_margin_bottom(ctx->panel_notification_icon, 2);
 
     ctx->api.gtk_box_pack_start(ctx->panel_box, ctx->panel_icon, 0, 0, 0);

@@ -1,0 +1,4 @@
+   0.366453662s  INFO prepare_target{force=false package_id=aurel-settings v0.1.0 (/home/tulaisme/Coding/aurel-settings) target="aurel-settings"}: cargo::core::compiler::fingerprint: fingerprint dirty for aurel-settings v0.1.0 (/home/tulaisme/Coding/aurel-settings)/Check { test: true }/TargetInner { name: "aurel-settings", doc: true, ..: with_path("/home/tulaisme/Coding/aurel-settings/src/main.rs", Edition2021) }
+   0.366597670s  INFO prepare_target{force=false package_id=aurel-settings v0.1.0 (/home/tulaisme/Coding/aurel-settings) target="aurel-settings"}: cargo::core::compiler::fingerprint:     dirty: FsStatusOutdated(Stale)
+    Checking aurel-settings v0.1.0 (/home/tulaisme/Coding/aurel-settings)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.46s

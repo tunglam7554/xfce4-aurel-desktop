@@ -19,7 +19,7 @@ struct _Overview {
   GtkWidget         *zoom_layer;
   WindowGrid        *grid;
   WorkspaceStrip    *strip;
-  GdkPixbuf         *background_image;
+  cairo_surface_t   *background_image;   /* tiny blurred wallpaper, own ref */
   cairo_surface_t   *snapshot;
   gint               background_workspace;
   AnimVisual         visual;
@@ -36,6 +36,11 @@ struct _Overview {
 #define OVERVIEW_CLOSE_MS         260
 
 #define OVERVIEW_DIM              0.52
+
+/* The backdrop is a heavily blurred wallpaper, so it is decoded straight to
+ * a tiny image (about 1/20 of the screen width, like the old blur step) and
+ * smoothly scaled up when drawn. */
+#define BACKGROUND_BLUR_DIM       112
 
 #define CONTENT_SCALE_REST        1.0
 #define CONTENT_SCALE_OPEN_START  1.25
@@ -148,40 +153,21 @@ stop_animation_tick (Overview *ov)
   ov->animating = FALSE;
 }
 
-static GdkPixbuf *
-blur_wallpaper (GdkPixbuf *source)
-{
-  gint width = gdk_pixbuf_get_width (source);
-  gint height = gdk_pixbuf_get_height (source);
-  GdkPixbuf *small, *blurred;
-
-  small = gdk_pixbuf_scale_simple (source, MAX (1, width / 20),
-                                  MAX (1, height / 20), GDK_INTERP_BILINEAR);
-  if (small == NULL)
-    return g_object_ref (source);
-  blurred = gdk_pixbuf_scale_simple (small, width, height, GDK_INTERP_BILINEAR);
-  g_object_unref (small);
-  return blurred != NULL ? blurred : g_object_ref (source);
-}
-
 static void
 update_background (Overview *ov, WnckWorkspace *ws)
 {
   gint index;
-  GdkPixbuf *source;
+  cairo_surface_t *source;
 
   if (ov->strip == NULL || ws == NULL)
     return;
   index = wnck_workspace_get_number (ws);
-  if (index == ov->background_workspace)
-    return;
-
   ov->background_workspace = index;
-  source = workspace_strip_load_wallpaper (ov->strip, index);
-  if (ov->background_image != NULL)
-    g_object_unref (ov->background_image);
-  ov->background_image = source != NULL ? blur_wallpaper (source) : NULL;
-  g_clear_object (&source);
+  g_clear_pointer (&ov->background_image, cairo_surface_destroy);
+  /* Borrowed from the strip's wallpaper cache: decoded once, not per open. */
+  source = workspace_strip_wallpaper (ov->strip, index, BACKGROUND_BLUR_DIM);
+  if (source != NULL)
+    ov->background_image = cairo_surface_reference (source);
   gtk_widget_queue_draw (ov->background);
 }
 
@@ -192,23 +178,33 @@ on_background_draw (GtkWidget *widget, cairo_t *cr, gpointer data)
   gint width = gtk_widget_get_allocated_width (widget);
   gint height = gtk_widget_get_allocated_height (widget);
 
-  cairo_set_source_rgb (cr, 0.08, 0.08, 0.10);
-  cairo_paint (cr);
   if (ov->background_image != NULL)
     {
-      gint iw = gdk_pixbuf_get_width (ov->background_image);
-      gint ih = gdk_pixbuf_get_height (ov->background_image);
+      gint iw = cairo_image_surface_get_width (ov->background_image);
+      gint ih = cairo_image_surface_get_height (ov->background_image);
       double scale = MAX ((double) width / iw, (double) height / ih) *
                      ov->visual.bg_scale;
       double dw = iw * scale, dh = ih * scale;
+      double dim = CLAMP (ov->visual.dim_opacity, 0.0, 1.0);
 
+      /* image * (1 - dim) over black == image, then a black dim layer, but
+       * in two full-screen passes per animation frame instead of three,
+       * and without converting a full-size pixbuf every frame. */
+      cairo_set_source_rgb (cr, 0, 0, 0);
+      cairo_paint (cr);
       cairo_save (cr);
       cairo_translate (cr, (width - dw) / 2.0, (height - dh) / 2.0);
       cairo_scale (cr, scale, scale);
-      gdk_cairo_set_source_pixbuf (cr, ov->background_image, 0, 0);
-      cairo_paint (cr);
+      cairo_set_source_surface (cr, ov->background_image, 0, 0);
+      cairo_pattern_set_filter (cairo_get_source (cr), CAIRO_FILTER_BILINEAR);
+      cairo_pattern_set_extend (cairo_get_source (cr), CAIRO_EXTEND_PAD);
+      cairo_paint_with_alpha (cr, 1.0 - dim);
       cairo_restore (cr);
+      return TRUE;
     }
+
+  cairo_set_source_rgb (cr, 0.08, 0.08, 0.10);
+  cairo_paint (cr);
   cairo_set_source_rgba (cr, 0, 0, 0, ov->visual.dim_opacity);
   cairo_paint (cr);
   return TRUE;
@@ -354,6 +350,10 @@ finish_show (Overview *ov)
   gtk_widget_set_opacity (ov->content, 1.0);
   clear_snapshot (ov);
   gtk_widget_queue_draw (ov->background);
+  /* Start live preview refresh only now: capturing windows while the open
+   * animation plays costs frames and the animation shows a snapshot anyway. */
+  if (ov->grid != NULL)
+    window_grid_set_visible (ov->grid, TRUE);
 }
 
 static gboolean
@@ -606,13 +606,12 @@ overview_new (OverviewClosedFunc closed_cb, gpointer data)
     "  border: 4px solid transparent; border-radius: 12px; padding: 8px;"
     "  transition: background-color 120ms, border-color 120ms; }"
     "#workspace-overview .ws-card:hover { background-color: transparent; }"
-    "#workspace-overview .ws-card.new-workspace.hovered {"
+    "#workspace-overview .ws-card.new-workspace.hovered,"
+    "#workspace-overview .ws-card.drop-target {"
     "  background-color: rgba(255,255,255,0.12);"
     "  border-color: @theme_selected_bg_color; }"
     "#workspace-overview .ws-card.selected { border-color: @theme_selected_bg_color;"
     "  background-color: transparent; }"
-    "#workspace-overview .ws-card.drop-target { border-color: @theme_selected_bg_color;"
-    "  border-style: dashed; background-color: rgba(255,255,255,0.12); }"
     "#workspace-overview .ws-card:focus { outline: 2px dashed #fff; outline-offset: -4px; }"
     "#workspace-overview .ws-close { background: rgba(0,0,0,0.65); color: #fff;"
     "  border-radius: 12px; min-width: 24px; min-height: 24px; padding: 0;"
@@ -723,7 +722,6 @@ overview_show (Overview *ov, GtkWidget *anchor)
           window_grid_set_thumb_width (ov->grid,
                                        CLAMP (geo.width / 6, 200, 380),
                                        geo.width);
-          window_grid_set_visible (ov->grid, TRUE);
         }
       workspace_strip_reset (ov->strip, CLAMP (geo.width / 8, 160, 280));
     }
@@ -743,6 +741,8 @@ overview_show (Overview *ov, GtkWidget *anchor)
       gtk_widget_set_opacity (ov->window, 1.0);
       gtk_window_present (GTK_WINDOW (ov->window));
       gtk_widget_queue_draw (ov->background);
+      if (ov->grid != NULL)
+        window_grid_set_visible (ov->grid, TRUE);
       return;
     }
 
@@ -782,8 +782,7 @@ overview_free (Overview *ov)
   clear_snapshot (ov);
   window_grid_free (ov->grid);
   workspace_strip_free (ov->strip);
-  if (ov->background_image != NULL)
-    g_object_unref (ov->background_image);
+  g_clear_pointer (&ov->background_image, cairo_surface_destroy);
   gtk_widget_destroy (ov->window);
   g_free (ov);
 }
