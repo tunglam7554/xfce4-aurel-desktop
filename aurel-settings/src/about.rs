@@ -1,23 +1,114 @@
-use crate::widgets::{add_boxed_list, info_row};
+use crate::widgets::info_row;
 use gtk::prelude::*;
 
 pub fn build(body: &gtk::Box, _page_header: crate::widgets::PageHeader) {
-    let logo = os_release("LOGO").unwrap_or_else(|| "preferences-system-symbolic".into());
-    let image = gtk::Image::from_icon_name(Some(&logo), gtk::IconSize::Dialog);
-    image.set_pixel_size(96);
-    image.set_margin_top(18);
-    body.pack_start(&image, false, false, 0);
-
     let os_name = os_release("PRETTY_NAME").unwrap_or_else(|| "Linux".into());
-    let heading = gtk::Label::new(None);
-    heading.set_markup(&format!(
-        "<span size='large' weight='bold'>{}</span>",
-        gtk::glib::markup_escape_text(&os_name)
-    ));
-    heading.set_margin_bottom(6);
-    body.pack_start(&heading, false, false, 0);
+    let hostname = read_file("/proc/sys/kernel/hostname").map(|h| h.trim().to_string());
+    let logo = os_release("LOGO").unwrap_or_else(|| "preferences-system-symbolic".into());
 
-    add_boxed_list(
+    // Hero card
+    let hero_frame = card();
+    hero_frame.set_margin_top(6);
+    hero_frame.set_margin_bottom(18);
+
+    let hero = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    hero.set_halign(gtk::Align::Center);
+    hero.set_margin_top(28);
+    hero.set_margin_bottom(28);
+    hero.set_margin_start(24);
+    hero.set_margin_end(24);
+
+    let image = gtk::Image::from_icon_name(Some(&logo), gtk::IconSize::Dialog);
+    image.set_pixel_size(88);
+    image.style_context().add_class("about-logo");
+    hero.pack_start(&image, false, false, 0);
+
+    let heading = gtk::Label::new(Some(&os_name));
+    heading.set_xalign(0.5);
+    heading.style_context().add_class("about-os-title");
+    hero.pack_start(&heading, false, false, 0);
+
+    let badges = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    badges.set_halign(gtk::Align::Center);
+    badges.pack_start(
+        &badge(&format!("Aurel Settings v{}", env!("CARGO_PKG_VERSION"))),
+        false,
+        false,
+        0,
+    );
+    if let Some(ref h) = hostname {
+        badges.pack_start(&badge(h), false, false, 0);
+    }
+    hero.pack_start(&badges, false, false, 0);
+
+    hero_frame.add(&hero);
+    body.pack_start(&hero_frame, false, false, 0);
+
+    // Hardware section
+    let mut hardware_rows: Vec<(&str, String)> = Vec::new();
+    if let Some(c) = cpu() {
+        hardware_rows.push(("Processor", c));
+    }
+    if let Some(m) = memory() {
+        hardware_rows.push(("Memory", m));
+    }
+    if let Some(g) = gpu() {
+        hardware_rows.push(("Graphics", g));
+    }
+    if let Some(d) = disk() {
+        hardware_rows.push(("Disk (/)", d));
+    }
+    if !hardware_rows.is_empty() {
+        section_heading(body, "Hardware");
+        add_card_rows(
+            body,
+            hardware_rows.iter().map(|(t, v)| info_row(t, v)).collect(),
+        );
+    }
+
+    // Software section
+    let mut software_rows: Vec<(&str, String)> = Vec::new();
+    software_rows.push(("Operating system", os_name));
+    if let Ok(d) = std::env::var("XDG_CURRENT_DESKTOP") {
+        let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
+        software_rows.push((
+            "Desktop",
+            if session.is_empty() {
+                d
+            } else {
+                format!("{d} ({session})")
+            },
+        ));
+    }
+    software_rows.push((
+        "XFCE version",
+        xfce_version().unwrap_or_else(|| "Not detected".into()),
+    ));
+    if let Some(k) = read_file("/proc/sys/kernel/osrelease") {
+        software_rows.push(("Kernel", format!("Linux {}", k.trim())));
+    }
+    software_rows.push(("Architecture", std::env::consts::ARCH.to_string()));
+    software_rows.push((
+        "GTK version",
+        format!(
+            "GTK {}.{}.{}",
+            gtk::major_version(),
+            gtk::minor_version(),
+            gtk::micro_version()
+        ),
+    ));
+    if let Some(u) = uptime() {
+        software_rows.push(("Uptime", u));
+    }
+    section_heading(body, "Software");
+    add_card_rows(
+        body,
+        software_rows.iter().map(|(t, v)| info_row(t, v)).collect(),
+    );
+
+    // Application section
+    section_heading(body, "Application");
+    add_card_rows(
         body,
         vec![
             info_row("Application", "Aurel Settings"),
@@ -26,41 +117,58 @@ pub fn build(body: &gtk::Box, _page_header: crate::widgets::PageHeader) {
         ],
     );
 
-    let mut rows: Vec<(&str, String)> = Vec::new();
-    if let Some(h) = read_file("/proc/sys/kernel/hostname") {
-        rows.push(("Device name", h.trim().to_string()));
-    }
-    rows.push(("Operating system", os_name));
-    if let Some(k) = read_file("/proc/sys/kernel/osrelease") {
-        rows.push(("Kernel", format!("Linux {}", k.trim())));
-    }
-    rows.push(("Architecture", std::env::consts::ARCH.to_string()));
-    if let Ok(d) = std::env::var("XDG_CURRENT_DESKTOP") {
-        let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_default();
-        rows.push(("Desktop", if session.is_empty() { d } else { format!("{d} ({session})") }));
-    }
-    rows.push(("XFCE version", xfce_version().unwrap_or_else(|| "Not detected".into())));
-    rows.push((
-        "GTK version",
-        format!("GTK {}.{}.{}", gtk::major_version(), gtk::minor_version(), gtk::micro_version()),
-    ));
-    if let Some(c) = cpu() {
-        rows.push(("Processor", c));
-    }
-    if let Some(m) = memory() {
-        rows.push(("Memory", m));
-    }
-    if let Some(g) = gpu() {
-        rows.push(("Graphics", g));
-    }
-    if let Some(d) = disk() {
-        rows.push(("Disk (/)", d));
-    }
-    if let Some(u) = uptime() {
-        rows.push(("Uptime", u));
-    }
+    // Link to open About Xfce dialog
+    let about_xfce_link = gtk::LinkButton::with_label("xfce4-about", "About Xfce");
+    about_xfce_link.set_halign(gtk::Align::Center);
+    about_xfce_link.set_margin_top(16);
+    about_xfce_link.set_margin_bottom(8);
+    about_xfce_link.connect_activate_link(|_| {
+        let _ = std::process::Command::new("xfce4-about").spawn();
+        gtk::glib::Propagation::Stop
+    });
+    body.pack_start(&about_xfce_link, false, false, 0);
+}
 
-    add_boxed_list(body, rows.iter().map(|(t, v)| info_row(t, v)).collect());
+fn card() -> gtk::Frame {
+    let frame = gtk::Frame::new(None);
+    frame.set_shadow_type(gtk::ShadowType::None);
+    frame.style_context().add_class("appearance-card");
+    frame
+}
+
+fn add_card_rows(parent: &gtk::Box, rows: Vec<gtk::ListBoxRow>) {
+    let frame = card();
+    let list = gtk::ListBox::new();
+    list.set_selection_mode(gtk::SelectionMode::None);
+    list.set_margin_start(4);
+    list.set_margin_end(4);
+    list.set_margin_top(4);
+    list.set_margin_bottom(4);
+    list.set_header_func(Some(Box::new(|row, before| {
+        if before.is_some() {
+            row.set_header(Some(&gtk::Separator::new(gtk::Orientation::Horizontal)));
+        }
+    })));
+    for row in rows {
+        list.add(&row);
+    }
+    frame.add(&list);
+    parent.pack_start(&frame, false, false, 0);
+}
+
+fn section_heading(parent: &gtk::Box, title: &str) {
+    let label = gtk::Label::new(None);
+    label.set_markup(&format!("<b>{}</b>", gtk::glib::markup_escape_text(title)));
+    label.set_xalign(0.0);
+    label.set_margin_top(18);
+    label.set_margin_bottom(6);
+    parent.pack_start(&label, false, false, 0);
+}
+
+fn badge(text: &str) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    label.style_context().add_class("about-badge");
+    label
 }
 
 fn xfce_version() -> Option<String> {

@@ -23,7 +23,6 @@ update_workspace_indicator (Plugin *p)
 {
   if (p->screen != NULL && p->icon != NULL)
     {
-      wnck_screen_force_update (p->screen);
       gtk_widget_queue_draw (p->icon);
     }
 }
@@ -64,7 +63,6 @@ on_indicator_draw (GtkWidget *widget, cairo_t *cr, Plugin *p)
   if (p->screen != NULL)
     {
       WnckWorkspace *active;
-      wnck_screen_force_update (p->screen);
       active = wnck_screen_get_active_workspace (p->screen);
       if (active != NULL)
         number = wnck_workspace_get_number (active) + 1;
@@ -130,7 +128,6 @@ activate_relative_workspace (Plugin *p, gint direction, guint32 timestamp)
   if (p->screen == NULL)
     return;
 
-  wnck_screen_force_update (p->screen);
   count = wnck_screen_get_workspace_count (p->screen);
   active = wnck_screen_get_active_workspace (p->screen);
   if (count <= 1 || active == NULL)

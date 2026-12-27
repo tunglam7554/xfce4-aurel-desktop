@@ -74,6 +74,7 @@ nl_toggle (CcService *s)
   if (!p->proc)
     {
       cc_service_set_error (s, err->message);
+      g_warning ("Night Light toggle failed: %s", err->message);
       g_error_free (err);
       return;
     }

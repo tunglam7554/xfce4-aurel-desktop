@@ -30,6 +30,28 @@ startup_tab_to_string (StartupTabMode mode)
     }
 }
 
+static PanelIconMode
+panel_icon_mode_from_string (const gchar *str)
+{
+  if (g_strcmp0 (str, "symbolic") == 0)
+    return PANEL_ICON_SYMBOLIC;
+  if (g_strcmp0 (str, "custom") == 0)
+    return PANEL_ICON_CUSTOM;
+  return PANEL_ICON_GRID;
+}
+
+static const gchar *
+panel_icon_mode_to_string (PanelIconMode mode)
+{
+  switch (mode)
+    {
+    case PANEL_ICON_SYMBOLIC: return "symbolic";
+    case PANEL_ICON_CUSTOM:   return "custom";
+    case PANEL_ICON_GRID:
+    default:                  return "grid";
+    }
+}
+
 void
 settings_set_defaults (MenuSettings *s)
 {
@@ -40,6 +62,8 @@ settings_set_defaults (MenuSettings *s)
   s->popup_width       = SM_DEFAULT_WIDTH;
   s->popup_height      = SM_DEFAULT_HEIGHT;
   s->icon_size         = SM_DEFAULT_ICON_SIZE;
+  s->panel_icon_mode   = PANEL_ICON_GRID;
+  s->panel_icon_path[0] = '\0';
 }
 
 void
@@ -90,6 +114,10 @@ settings_load (XfcePanelPlugin *plugin, MenuSettings *s)
       s->popup_width  = CLAMP (w, SM_MIN_WIDTH, SM_MAX_WIDTH);
       s->popup_height = CLAMP (h, SM_MIN_HEIGHT, SM_MAX_HEIGHT);
       s->icon_size    = CLAMP (icon, SM_MIN_ICON_SIZE, SM_MAX_ICON_SIZE);
+
+      s->panel_icon_mode = panel_icon_mode_from_string (xfce_rc_read_entry (rc, "panel-icon-mode", "grid"));
+      g_strlcpy (s->panel_icon_path, xfce_rc_read_entry (rc, "panel-icon-path", ""),
+                 sizeof s->panel_icon_path);
     }
 
   xfce_rc_close (rc);
@@ -126,6 +154,8 @@ settings_save (XfcePanelPlugin *plugin, const MenuSettings *s)
                            CLAMP (s->popup_height, SM_MIN_HEIGHT, SM_MAX_HEIGHT));
   xfce_rc_write_int_entry (rc, "icon-size",
                            CLAMP (s->icon_size, SM_MIN_ICON_SIZE, SM_MAX_ICON_SIZE));
+  xfce_rc_write_entry (rc, "panel-icon-mode", panel_icon_mode_to_string (s->panel_icon_mode));
+  xfce_rc_write_entry (rc, "panel-icon-path", s->panel_icon_path);
 
   xfce_rc_flush (rc);
   xfce_rc_close (rc);
@@ -207,6 +237,10 @@ typedef struct {
   GtkWidget *spin_width;
   GtkWidget *spin_height;
   GtkWidget *spin_icon;
+  GtkWidget *radio_grid;
+  GtkWidget *radio_symbolic;
+  GtkWidget *radio_custom;
+  GtkWidget *chooser_icon;
   gboolean   updating;
 } SettingsDialogData;
 
@@ -304,9 +338,55 @@ on_icon_size_changed (GtkSpinButton *spin, gpointer data)
 }
 
 static void
+update_icon_chooser_sensitivity (SettingsDialogData *d)
+{
+  gtk_widget_set_sensitive (d->chooser_icon, d->settings.panel_icon_mode == PANEL_ICON_CUSTOM);
+}
+
+static void
+on_panel_icon_mode_toggled (GtkToggleButton *btn, gpointer data)
+{
+  SettingsDialogData *d = data;
+  if (d->updating || !gtk_toggle_button_get_active (btn))
+    return;
+  if (GTK_WIDGET (btn) == d->radio_symbolic)
+    d->settings.panel_icon_mode = PANEL_ICON_SYMBOLIC;
+  else if (GTK_WIDGET (btn) == d->radio_custom)
+    d->settings.panel_icon_mode = PANEL_ICON_CUSTOM;
+  else
+    d->settings.panel_icon_mode = PANEL_ICON_GRID;
+  update_icon_chooser_sensitivity (d);
+  notify_changed (d);
+}
+
+static void
+on_panel_icon_file_set (GtkFileChooser *chooser, gpointer data)
+{
+  SettingsDialogData *d = data;
+  gchar *path;
+  if (d->updating)
+    return;
+  path = gtk_file_chooser_get_filename (chooser);
+  if (path == NULL)
+    return;
+  g_strlcpy (d->settings.panel_icon_path, path, sizeof d->settings.panel_icon_path);
+  g_free (path);
+  d->settings.panel_icon_mode = PANEL_ICON_CUSTOM;
+  notify_changed (d);
+}
+
+static void
 sync_widgets (SettingsDialogData *d)
 {
   d->updating = TRUE;
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (
+    d->settings.panel_icon_mode == PANEL_ICON_SYMBOLIC ? d->radio_symbolic :
+    d->settings.panel_icon_mode == PANEL_ICON_CUSTOM   ? d->radio_custom : d->radio_grid), TRUE);
+  if (d->settings.panel_icon_path[0] != '\0')
+    gtk_file_chooser_set_filename (GTK_FILE_CHOOSER (d->chooser_icon), d->settings.panel_icon_path);
+  else
+    gtk_file_chooser_unselect_all (GTK_FILE_CHOOSER (d->chooser_icon));
+  update_icon_chooser_sensitivity (d);
   gtk_combo_box_set_active (GTK_COMBO_BOX (d->combo_mode),
                             d->settings.display_mode == DISPLAY_MODE_GRID ? 1 : 0);
   gtk_combo_box_set_active (GTK_COMBO_BOX (d->combo_columns),
@@ -407,6 +487,7 @@ settings_dialog_show (XfcePanelPlugin     *plugin,
   gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (d->combo_columns), "2 Columns");
   gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (d->combo_columns), "3 Columns");
   gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (d->combo_columns), "4 Columns");
+  gtk_combo_box_text_append_text (GTK_COMBO_BOX_TEXT (d->combo_columns), "5 Columns");
   gtk_label_set_mnemonic_widget (GTK_LABEL (d->lbl_columns), d->combo_columns);
   gtk_grid_attach (GTK_GRID (grid), d->combo_columns, 1, 1, 1, 1);
 
@@ -445,8 +526,37 @@ settings_dialog_show (XfcePanelPlugin     *plugin,
   gtk_label_set_mnemonic_widget (GTK_LABEL (lbl), d->spin_icon);
   gtk_grid_attach (GTK_GRID (grid), d->spin_icon, 1, 6, 1, 1);
 
+  /* Panel button icon */
+  lbl = gtk_label_new (NULL);
+  gtk_label_set_markup (GTK_LABEL (lbl), "<b>Panel button icon</b>");
+  gtk_label_set_xalign (GTK_LABEL (lbl), 0.0f);
+  gtk_grid_attach (GTK_GRID (grid), lbl, 0, 7, 2, 1);
+
+  d->radio_grid = gtk_radio_button_new_with_mnemonic (NULL, "Default icon");
+  d->radio_symbolic = gtk_radio_button_new_with_mnemonic_from_widget (
+    GTK_RADIO_BUTTON (d->radio_grid), "System icon");
+  d->radio_custom = gtk_radio_button_new_with_mnemonic_from_widget (
+    GTK_RADIO_BUTTON (d->radio_grid), "_Custom icon:");
+  gtk_grid_attach (GTK_GRID (grid), d->radio_grid, 0, 8, 2, 1);
+  gtk_grid_attach (GTK_GRID (grid), d->radio_symbolic, 0, 9, 2, 1);
+  gtk_grid_attach (GTK_GRID (grid), d->radio_custom, 0, 10, 1, 1);
+
+  d->chooser_icon = gtk_file_chooser_button_new ("Choose Panel Icon", GTK_FILE_CHOOSER_ACTION_OPEN);
+  {
+    GtkFileFilter *filter = gtk_file_filter_new ();
+    gtk_file_filter_set_name (filter, "Images");
+    gtk_file_filter_add_pixbuf_formats (filter);
+    gtk_file_filter_add_mime_type (filter, "image/svg+xml");
+    gtk_file_chooser_add_filter (GTK_FILE_CHOOSER (d->chooser_icon), filter);
+  }
+  gtk_grid_attach (GTK_GRID (grid), d->chooser_icon, 1, 10, 1, 1);
+
   sync_widgets (d);
 
+  g_signal_connect (d->radio_grid, "toggled", G_CALLBACK (on_panel_icon_mode_toggled), d);
+  g_signal_connect (d->radio_symbolic, "toggled", G_CALLBACK (on_panel_icon_mode_toggled), d);
+  g_signal_connect (d->radio_custom, "toggled", G_CALLBACK (on_panel_icon_mode_toggled), d);
+  g_signal_connect (d->chooser_icon, "file-set", G_CALLBACK (on_panel_icon_file_set), d);
   g_signal_connect (d->combo_mode, "changed", G_CALLBACK (on_mode_changed), d);
   g_signal_connect (d->combo_columns, "changed", G_CALLBACK (on_columns_changed), d);
   g_signal_connect (d->combo_startup_tab, "changed", G_CALLBACK (on_startup_tab_changed), d);

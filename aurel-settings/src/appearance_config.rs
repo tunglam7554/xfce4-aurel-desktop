@@ -257,6 +257,10 @@ pub fn apply_gtk_theme(name: &str) -> Result<(), String> {
     let settings = gtk::Settings::default().ok_or("GTK settings are unavailable")?;
     set_xfconf_string("/Net/ThemeName", name)?;
     settings.set_gtk_theme_name(Some(name));
+    if has_xfwm4_theme(name) {
+        let _ = set_xfconf_channel_string("xfwm4", "/general/theme", name);
+    }
+    apply_flatpak_gtk_theme(name);
     Ok(())
 }
 
@@ -590,7 +594,37 @@ fn ensure_available(themes: &[Theme], name: &str, kind: &str) -> Result<(), Stri
     }
 }
 
+fn apply_flatpak_gtk_theme(name: &str) {
+    let theme = name.to_string();
+    std::thread::spawn(move || {
+        let env_arg = format!("--env=GTK_THEME={theme}");
+        let _ = std::process::Command::new("flatpak")
+            .args([
+                "override",
+                "--user",
+                "--filesystem=~/.themes:ro",
+                "--filesystem=xdg-data/themes:ro",
+                &env_arg,
+            ])
+            .output();
+    });
+}
+
+fn has_xfwm4_theme(name: &str) -> bool {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        dirs.push(home.join(".themes"));
+        dirs.push(home.join(".local/share/themes"));
+    }
+    dirs.push(PathBuf::from("/usr/share/themes"));
+    dirs.into_iter().any(|dir| dir.join(name).join("xfwm4").is_dir())
+}
+
 fn set_xfconf_string(property: &str, value: &str) -> Result<(), String> {
+    set_xfconf_channel_string("xsettings", property, value)
+}
+
+fn set_xfconf_channel_string(channel: &str, property: &str, value: &str) -> Result<(), String> {
     let ready = XFCONF_READY.get_or_init(|| {
         // Passing a null GError pointer avoids leaking an allocated error; the
         // UI reports a useful generic error if the service cannot be reached.
@@ -602,7 +636,7 @@ fn set_xfconf_string(property: &str, value: &str) -> Result<(), String> {
     });
     ready.as_ref().map_err(Clone::clone)?;
 
-    let channel_name = CString::new("xsettings").map_err(|e| e.to_string())?;
+    let channel_name = CString::new(channel).map_err(|e| e.to_string())?;
     let property = CString::new(property).map_err(|e| e.to_string())?;
     let value = CString::new(value).map_err(|e| e.to_string())?;
     let channel = unsafe { xfconf_channel_get(channel_name.as_ptr()) };

@@ -152,6 +152,8 @@ int panel_api_init(PanelApi *api) {
     LOAD(gtk_widget_get_style_context, api->lib_gtk, "gtk_widget_get_style_context");
     LOAD(gtk_style_context_add_class, api->lib_gtk, "gtk_style_context_add_class");
     LOAD(gtk_style_context_remove_class, api->lib_gtk, "gtk_style_context_remove_class");
+    LOAD(gtk_style_context_get_state, api->lib_gtk, "gtk_style_context_get_state");
+    LOAD(gtk_style_context_get_color, api->lib_gtk, "gtk_style_context_get_color");
     LOAD(gtk_style_context_add_provider_for_screen, api->lib_gtk, "gtk_style_context_add_provider_for_screen");
     LOAD(gtk_css_provider_new, api->lib_gtk, "gtk_css_provider_new");
     LOAD(gtk_css_provider_load_from_data, api->lib_gtk, "gtk_css_provider_load_from_data");

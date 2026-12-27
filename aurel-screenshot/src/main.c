@@ -6,6 +6,9 @@
 
 #include "capture/capture_backend.h"
 #include "capture/xfce_x11_backend.h"
+#include "editor/editor.h"
+#include "services/capture-feedback.h"
+#include "services/clipboard-service.h"
 
 typedef struct {
   GtkApplication *application;
@@ -13,17 +16,29 @@ typedef struct {
   GtkWidget *status;
   GtkWidget *timer;
   GtkWidget *editor;
-  GtkWidget *editor_image;
   GtkWidget *cursor_check;
   GtkWidget *border_check;
+  GtkWidget *auto_open_editor_check;
+  GtkWidget *overlay_revealer;
+  GtkWidget *settings_revealer;
   AurelCaptureBackend *backend;
   AurelCaptureMode mode;
   guint delay_seconds;
   GdkPixbuf *image;
+  AurelCaptureRequest pending_request;
+  gulong overlay_after_paint_id;
+  guint clipboard_store_id;
+  gboolean capture_pending;
+  gboolean capture_after_reveal;
+  gboolean quit_after_reveal;
+  gboolean new_capture_requested;
+  gboolean editor_launch_requested;
 } AppState;
 
 static const gchar *settings_path (void);
 static void center_overlay_top (AppState *state);
+static gboolean resize_overlay_to_content (gpointer user_data);
+static void activate (GtkApplication *application, gpointer user_data);
 
 static void
 save_preferences (AppState *state)
@@ -41,6 +56,9 @@ save_preferences (AppState *state)
   g_key_file_set_boolean (keyfile, "Capture", "include-window-border",
                           gtk_toggle_button_get_active (
                               GTK_TOGGLE_BUTTON (state->border_check)));
+  g_key_file_set_boolean (keyfile, "Capture", "open-editor-after-capture",
+                          gtk_toggle_button_get_active (
+                              GTK_TOGGLE_BUTTON (state->auto_open_editor_check)));
   contents = g_key_file_to_data (keyfile, NULL, NULL);
   directory = g_path_get_dirname (settings_path ());
   g_mkdir_with_parents (directory, 0700);
@@ -80,41 +98,24 @@ settings_path (void)
   return path;
 }
 
+/* The overlay is only hidden, with its revealer collapsed, after a capture.
+ * Presenting the window alone would leave it invisible. */
 static void
-copy_image_to_clipboard (AppState *state)
+show_overlay (AppState *state)
 {
-  GtkClipboard *clipboard = gtk_clipboard_get (GDK_SELECTION_CLIPBOARD);
-  gtk_clipboard_set_image (clipboard, state->image);
-  gtk_clipboard_store (clipboard);
+  gtk_widget_show (state->overlay);
+  gtk_window_present (GTK_WINDOW (state->overlay));
+  gtk_revealer_set_transition_duration (
+      GTK_REVEALER (state->overlay_revealer), 180);
+  gtk_revealer_set_reveal_child (GTK_REVEALER (state->overlay_revealer), TRUE);
+  center_overlay_top (state);
 }
 
 static void
-save_image (GtkButton *button, gpointer user_data)
+editor_new_screenshot (gpointer user_data)
 {
   AppState *state = user_data;
-  GtkWidget *dialog;
-
-  (void) button;
-  dialog = gtk_file_chooser_dialog_new (
-      "Save Screenshot", GTK_WINDOW (state->editor),
-      GTK_FILE_CHOOSER_ACTION_SAVE, "_Cancel", GTK_RESPONSE_CANCEL,
-      "_Save", GTK_RESPONSE_ACCEPT, NULL);
-  gtk_file_chooser_set_do_overwrite_confirmation (GTK_FILE_CHOOSER (dialog), TRUE);
-  gtk_file_chooser_set_current_name (GTK_FILE_CHOOSER (dialog), "Screenshot.png");
-  if (gtk_dialog_run (GTK_DIALOG (dialog)) == GTK_RESPONSE_ACCEPT) {
-    gchar *filename = gtk_file_chooser_get_filename (GTK_FILE_CHOOSER (dialog));
-    GError *error = NULL;
-    if (!gdk_pixbuf_save (state->image, filename, "png", &error, NULL)) {
-      GtkWidget *message = gtk_message_dialog_new (
-          GTK_WINDOW (state->editor), GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR,
-          GTK_BUTTONS_CLOSE, "Could not save screenshot: %s", error->message);
-      gtk_dialog_run (GTK_DIALOG (message));
-      gtk_widget_destroy (message);
-      g_clear_error (&error);
-    }
-    g_free (filename);
-  }
-  gtk_widget_destroy (dialog);
+  state->new_capture_requested = TRUE;
 }
 
 static void
@@ -123,42 +124,62 @@ editor_closed (GtkWidget *widget, gpointer user_data)
   AppState *state = user_data;
   (void) widget;
   state->editor = NULL;
+
+  if (state->new_capture_requested) {
+    state->new_capture_requested = FALSE;
+    state->editor_launch_requested = FALSE;
+    if (state->overlay != NULL) {
+      show_overlay (state);
+    } else {
+      activate (state->application, state);
+    }
+    return;
+  }
+
   g_application_quit (G_APPLICATION (state->application));
 }
 
 static void
 open_editor (AppState *state)
 {
-  GtkWidget *window = gtk_application_window_new (state->application);
-  GtkWidget *outer = gtk_box_new (GTK_ORIENTATION_VERTICAL, 8);
-  GtkWidget *scroller = gtk_scrolled_window_new (NULL, NULL);
-  GtkWidget *actions = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
-  GtkWidget *copy = gtk_button_new_with_label ("Copy");
-  GtkWidget *save = gtk_button_new_with_label ("Save");
-  GtkWidget *done = gtk_button_new_with_label ("Close");
+  if (state->image == NULL)
+    return;
+  if (state->editor != NULL) {
+    gtk_window_present (GTK_WINDOW (state->editor));
+    return;
+  }
 
-  state->editor = window;
-  gtk_window_set_title (GTK_WINDOW (window), "Screenshot Editor");
-  gtk_window_set_default_size (GTK_WINDOW (window), 900, 650);
-  gtk_container_set_border_width (GTK_CONTAINER (outer), 10);
-  gtk_container_add (GTK_CONTAINER (window), outer);
-  gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (scroller),
-                                  GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
-  gtk_box_pack_start (GTK_BOX (outer), scroller, TRUE, TRUE, 0);
-  state->editor_image = gtk_image_new_from_pixbuf (state->image);
-  gtk_container_add (GTK_CONTAINER (scroller), state->editor_image);
-  gtk_box_pack_end (GTK_BOX (outer), actions, FALSE, FALSE, 0);
-  gtk_box_pack_end (GTK_BOX (actions), done, FALSE, FALSE, 0);
-  gtk_box_pack_end (GTK_BOX (actions), save, FALSE, FALSE, 0);
-  gtk_box_pack_end (GTK_BOX (actions), copy, FALSE, FALSE, 0);
+  state->editor = aurel_editor_open (state->application, state->image,
+                                     editor_new_screenshot, state);
+  if (state->editor != NULL)
+    g_signal_connect (state->editor, "destroy",
+                      G_CALLBACK (editor_closed), state);
+}
 
-  g_signal_connect_swapped (copy, "clicked",
-                            G_CALLBACK (copy_image_to_clipboard), state);
-  g_signal_connect (save, "clicked", G_CALLBACK (save_image), state);
-  g_signal_connect_swapped (done, "clicked",
-                            G_CALLBACK (gtk_window_close), window);
-  g_signal_connect (window, "destroy", G_CALLBACK (editor_closed), state);
-  gtk_widget_show_all (window);
+static void
+show_capture_notification (AppState *state)
+{
+  GNotification *notification = g_notification_new ("Screenshot captured");
+
+  g_notification_set_body (notification, "Click to open the screenshot editor.");
+  g_notification_set_default_action (notification, "app.open-editor");
+  g_application_send_notification (G_APPLICATION (state->application),
+                                   "screenshot-captured", notification);
+  g_object_unref (notification);
+}
+
+static void
+open_editor_from_notification (GSimpleAction *action,
+                              GVariant *parameter,
+                              gpointer user_data)
+{
+  AppState *state = user_data;
+
+  (void) action;
+  (void) parameter;
+  g_application_withdraw_notification (G_APPLICATION (state->application),
+                                       "screenshot-captured");
+  open_editor (state);
 }
 
 static void
@@ -170,6 +191,35 @@ set_status (AppState *state, const gchar *text)
   gtk_widget_set_visible (state->status, has_text);
 }
 
+static gboolean
+store_clipboard_idle (gpointer user_data)
+{
+  AppState *state = user_data;
+  GdkDisplay *display = NULL;
+
+  state->clipboard_store_id = 0;
+  if (state->overlay != NULL)
+    display = gtk_widget_get_display (state->overlay);
+  else if (state->editor != NULL)
+    display = gtk_widget_get_display (state->editor);
+  else
+    display = gdk_display_get_default ();
+
+  if (display != NULL)
+    aurel_clipboard_store_image (display);
+
+  return G_SOURCE_REMOVE;
+}
+
+static void
+schedule_clipboard_store (AppState *state)
+{
+  if (state->clipboard_store_id != 0)
+    g_source_remove (state->clipboard_store_id);
+  state->clipboard_store_id = g_idle_add_full (
+      G_PRIORITY_LOW, store_clipboard_idle, state, NULL);
+}
+
 static void
 capture_complete (GObject *source,
                   GAsyncResult *async_result,
@@ -178,13 +228,18 @@ capture_complete (GObject *source,
   AppState *state = user_data;
   AurelCaptureResult *result;
   GError *error = NULL;
+  GdkDisplay *display;
 
   result = aurel_capture_backend_capture_finish (
       AUREL_CAPTURE_BACKEND (source), async_result, &error);
+  state->capture_pending = FALSE;
   if (result == NULL) {
     gtk_widget_show (state->overlay);
     center_overlay_top (state);
     set_status (state, error != NULL ? error->message : "Capture failed");
+    gtk_revealer_set_transition_duration (
+        GTK_REVEALER (state->overlay_revealer), 180);
+    gtk_revealer_set_reveal_child (GTK_REVEALER (state->overlay_revealer), TRUE);
     g_clear_error (&error);
     return;
   }
@@ -192,19 +247,115 @@ capture_complete (GObject *source,
   set_status (state, NULL);
   g_set_object (&state->image, result->image);
   aurel_capture_result_free (result);
-  copy_image_to_clipboard (state);
-  open_editor (state);
+  aurel_capture_feedback_play (gtk_widget_get_display (state->overlay));
+
+  if (gtk_toggle_button_get_active (
+          GTK_TOGGLE_BUTTON (state->auto_open_editor_check)))
+    open_editor (state);
+  else
+    show_capture_notification (state);
+
+  display = gtk_widget_get_display (state->overlay);
+  aurel_clipboard_set_image (display, state->image);
+  schedule_clipboard_store (state);
+}
+
+static gboolean
+begin_capture_after_overlay_hide (gpointer user_data)
+{
+  AppState *state = user_data;
+
+  gdk_display_sync (gtk_widget_get_display (state->overlay));
+  aurel_capture_backend_capture_async (state->backend,
+                                       &state->pending_request, NULL,
+                                       capture_complete, state);
+  return G_SOURCE_REMOVE;
+}
+
+static void
+finish_overlay_exit (AppState *state)
+{
+  if (state->capture_after_reveal) {
+    state->capture_after_reveal = FALSE;
+    gtk_widget_hide (state->overlay);
+    gdk_display_sync (gtk_widget_get_display (state->overlay));
+    g_timeout_add (200, begin_capture_after_overlay_hide, state);
+  } else if (state->quit_after_reveal) {
+    state->quit_after_reveal = FALSE;
+    g_application_quit (G_APPLICATION (state->application));
+  }
+}
+
+static void
+overlay_after_paint (GdkFrameClock *frame_clock, gpointer user_data)
+{
+  AppState *state = user_data;
+
+  if (state->overlay_after_paint_id != 0) {
+    g_signal_handler_disconnect (frame_clock, state->overlay_after_paint_id);
+    state->overlay_after_paint_id = 0;
+  }
+  finish_overlay_exit (state);
+}
+
+static void
+overlay_reveal_finished (GObject *object,
+                         GParamSpec *pspec,
+                         gpointer user_data)
+{
+  AppState *state = user_data;
+  GtkRevealer *revealer = GTK_REVEALER (object);
+  GdkFrameClock *frame_clock;
+
+  (void) pspec;
+  if (gtk_revealer_get_child_revealed (revealer)) {
+    g_idle_add (resize_overlay_to_content, state);
+    return;
+  }
+
+  if (gtk_revealer_get_reveal_child (revealer))
+    return;
+
+  if (state->overlay_after_paint_id != 0)
+    return;
+  frame_clock = gtk_widget_get_frame_clock (state->overlay);
+  if (frame_clock == NULL) {
+    finish_overlay_exit (state);
+    return;
+  }
+  state->overlay_after_paint_id = g_signal_connect_after (
+      frame_clock, "after-paint", G_CALLBACK (overlay_after_paint), state);
+}
+
+static void
+dismiss_overlay (AppState *state)
+{
+  if (state->capture_pending || state->quit_after_reveal)
+    return;
+  state->quit_after_reveal = TRUE;
+  state->capture_after_reveal = FALSE;
+  gtk_revealer_set_transition_duration (
+      GTK_REVEALER (state->overlay_revealer), 350);
+  gtk_revealer_set_reveal_child (GTK_REVEALER (state->overlay_revealer), FALSE);
+}
+
+static void
+close_overlay (GtkButton *button, gpointer user_data)
+{
+  (void) button;
+  dismiss_overlay (user_data);
 }
 
 static void
 start_capture (GtkButton *button, gpointer user_data)
 {
   AppState *state = user_data;
-  AurelCaptureRequest request = { 0 };
   AurelCaptureMode mode = state->mode;
 
   (void) button;
 
+  if (state->capture_pending || state->quit_after_reveal)
+    return;
   if (!aurel_capture_backend_supports (state->backend, mode)) {
     set_status (state, "This capture mode is unavailable on this display");
     return;
@@ -212,18 +363,57 @@ start_capture (GtkButton *button, gpointer user_data)
 
   state->mode = mode;
   save_preferences (state);
-  request.mode = mode;
-  request.delay_seconds = state->delay_seconds;
-  request.include_cursor = gtk_toggle_button_get_active (
+  state->pending_request.mode = mode;
+  state->pending_request.delay_seconds = state->delay_seconds;
+  state->pending_request.include_cursor = gtk_toggle_button_get_active (
       GTK_TOGGLE_BUTTON (state->cursor_check));
-  request.include_window_border = gtk_toggle_button_get_active (
+  state->pending_request.include_window_border = gtk_toggle_button_get_active (
       GTK_TOGGLE_BUTTON (state->border_check));
 
   set_status (state, "Capturing…");
-  gtk_widget_hide (state->overlay);
-  gdk_display_sync (gtk_widget_get_display (state->overlay));
-  aurel_capture_backend_capture_async (state->backend, &request, NULL,
-                                       capture_complete, state);
+  state->capture_pending = TRUE;
+  state->capture_after_reveal = TRUE;
+  state->quit_after_reveal = FALSE;
+  gtk_revealer_set_transition_duration (
+      GTK_REVEALER (state->overlay_revealer), 350);
+  gtk_revealer_set_reveal_child (GTK_REVEALER (state->overlay_revealer), FALSE);
+}
+
+static gboolean
+draw_rectangle_corner_icon (GtkWidget *widget, cairo_t *cr, gpointer user_data)
+{
+  GtkStyleContext *context;
+  GdkRGBA color;
+  GtkAllocation allocation;
+  const gdouble inset = 2.5;
+  const gdouble corner = 4.0;
+  gdouble right;
+  gdouble bottom;
+  (void) user_data;
+
+  gtk_widget_get_allocation (widget, &allocation);
+  right = allocation.width - inset;
+  bottom = allocation.height - inset;
+  context = gtk_widget_get_style_context (widget);
+  gtk_style_context_get_color (context, gtk_widget_get_state_flags (widget),
+                               &color);
+  gdk_cairo_set_source_rgba (cr, &color);
+  cairo_set_line_width (cr, 1.5);
+  cairo_set_line_cap (cr, CAIRO_LINE_CAP_SQUARE);
+  cairo_move_to (cr, inset, inset + corner);
+  cairo_line_to (cr, inset, inset);
+  cairo_line_to (cr, inset + corner, inset);
+  cairo_move_to (cr, right - corner, inset);
+  cairo_line_to (cr, right, inset);
+  cairo_line_to (cr, right, inset + corner);
+  cairo_move_to (cr, right, bottom - corner);
+  cairo_line_to (cr, right, bottom);
+  cairo_line_to (cr, right - corner, bottom);
+  cairo_move_to (cr, inset + corner, bottom);
+  cairo_line_to (cr, inset, bottom);
+  cairo_line_to (cr, inset, bottom - corner);
+  cairo_stroke (cr);
+  return FALSE;
 }
 
 static GtkWidget *
@@ -239,7 +429,14 @@ make_mode_button (const gchar *label,
              ? gtk_radio_button_new (NULL)
              : gtk_radio_button_new_from_widget (GTK_RADIO_BUTTON (group_member));
   gtk_toggle_button_set_mode (GTK_TOGGLE_BUTTON (button), FALSE);
-  image = gtk_image_new_from_icon_name (icon_name, GTK_ICON_SIZE_BUTTON);
+  if (g_strcmp0 (icon_name, "aurel-rectangle-selection") == 0) {
+    image = gtk_drawing_area_new ();
+    gtk_widget_set_size_request (image, 16, 16);
+    g_signal_connect (image, "draw",
+                      G_CALLBACK (draw_rectangle_corner_icon), NULL);
+  } else {
+    image = gtk_image_new_from_icon_name (icon_name, GTK_ICON_SIZE_BUTTON);
+  }
   gtk_button_set_image (GTK_BUTTON (button), image);
   gtk_button_set_always_show_image (GTK_BUTTON (button), TRUE);
   atk_object_set_name (gtk_widget_get_accessible (button), label);
@@ -273,28 +470,59 @@ overlay_key_press (GtkWidget *widget, GdkEventKey *event, gpointer user_data)
 {
   (void) widget;
   if (event->keyval == GDK_KEY_Escape) {
-    g_application_quit (G_APPLICATION (((AppState *) user_data)->application));
+    dismiss_overlay (user_data);
     return TRUE;
   }
   return FALSE;
 }
 
 static GtkWidget *
-make_settings_popover (AppState *state, GtkWidget *relative_to)
+make_settings_panel (AppState *state)
 {
-  GtkWidget *popover = gtk_popover_new (relative_to);
   GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
-  gtk_container_set_border_width (GTK_CONTAINER (box), 10);
+  gtk_container_set_border_width (GTK_CONTAINER (box), 8);
   state->cursor_check = gtk_check_button_new_with_label ("Include cursor");
   state->border_check = gtk_check_button_new_with_label ("Window border");
+  state->auto_open_editor_check = gtk_check_button_new_with_label (
+      "Open editor after capture");
   gtk_box_pack_start (GTK_BOX (box), state->cursor_check, FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (box), state->border_check, FALSE, FALSE, 0);
-  gtk_container_add (GTK_CONTAINER (popover), box);
+  gtk_box_pack_start (GTK_BOX (box), state->auto_open_editor_check,
+                      FALSE, FALSE, 0);
   g_signal_connect (state->cursor_check, "toggled",
                     G_CALLBACK (setting_toggled), state);
   g_signal_connect (state->border_check, "toggled",
                     G_CALLBACK (setting_toggled), state);
-  return popover;
+  g_signal_connect (state->auto_open_editor_check, "toggled",
+                    G_CALLBACK (setting_toggled), state);
+  return box;
+}
+
+static void
+toggle_settings_panel (GtkToggleButton *button, gpointer user_data)
+{
+  AppState *state = user_data;
+  gboolean expanded = gtk_toggle_button_get_active (button);
+
+  gtk_revealer_set_reveal_child (GTK_REVEALER (state->settings_revealer),
+                                 expanded);
+  g_idle_add (resize_overlay_to_content, state);
+  gtk_widget_set_tooltip_text (GTK_WIDGET (button),
+                               expanded ? "Hide capture settings"
+                                        : "Show capture settings");
+  atk_object_set_name (gtk_widget_get_accessible (GTK_WIDGET (button)),
+                       expanded ? "Hide capture settings"
+                                : "Show capture settings");
+}
+
+static void
+overlay_size_allocated (GtkWidget *widget,
+                        GtkAllocation *allocation,
+                        gpointer user_data)
+{
+  (void) widget;
+  (void) allocation;
+  center_overlay_top (user_data);
 }
 
 static gboolean
@@ -341,6 +569,19 @@ center_overlay_top (AppState *state)
                    geometry.x + (geometry.width - window_width) / 2,
                    geometry.y + 24);
   (void) window_height;
+}
+
+static gboolean
+resize_overlay_to_content (gpointer user_data)
+{
+  AppState *state = user_data;
+  GtkRequisition natural_size;
+
+  gtk_widget_get_preferred_size (state->overlay, NULL, &natural_size);
+  gtk_window_resize (GTK_WINDOW (state->overlay),
+                     natural_size.width, natural_size.height);
+  center_overlay_top (state);
+  return G_SOURCE_REMOVE;
 }
 
 static void
@@ -399,10 +640,10 @@ activate (GtkApplication *application, gpointer user_data)
   GtkWidget *window_button;
   GtkWidget *region_button;
   GtkWidget *capture_button;
+  GtkWidget *settings_panel;
   GtkWidget *toolbar_frame;
   GtkWidget *left_spacer;
   GtkWidget *right_spacer;
-  GtkWidget *popover;
   GtkWidget *root;
   GtkWidget *capture_image;
   GtkWidget *capture_label;
@@ -410,12 +651,18 @@ activate (GtkApplication *application, gpointer user_data)
   GKeyFile *keyfile;
   gint timer_index = 0;
 
+  if (state->editor_launch_requested)
+    return;
+
   if (state->editor != NULL) {
     gtk_window_present (GTK_WINDOW (state->editor));
     return;
   }
   if (state->overlay != NULL) {
-    gtk_window_present (GTK_WINDOW (state->overlay));
+    if (state->editor != NULL)
+      gtk_window_present (GTK_WINDOW (state->editor));
+    else if (!state->capture_pending && !state->quit_after_reveal)
+      show_overlay (state);
     return;
   }
 
@@ -441,10 +688,19 @@ activate (GtkApplication *application, gpointer user_data)
   root = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
   gtk_style_context_add_class (gtk_widget_get_style_context (root),
                                "capture-overlay");
-  gtk_container_add (GTK_CONTAINER (window), root);
+  state->overlay_revealer = gtk_revealer_new ();
+  gtk_revealer_set_transition_type (GTK_REVEALER (state->overlay_revealer),
+                                    GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN);
+  gtk_revealer_set_transition_duration (GTK_REVEALER (state->overlay_revealer),
+                                        180);
+  gtk_revealer_set_reveal_child (GTK_REVEALER (state->overlay_revealer), FALSE);
+  gtk_container_add (GTK_CONTAINER (state->overlay_revealer), root);
+  gtk_container_add (GTK_CONTAINER (window), state->overlay_revealer);
+  g_signal_connect (state->overlay_revealer, "notify::child-revealed",
+                    G_CALLBACK (overlay_reveal_finished), state);
 
   toolbar_frame = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
-  toolbar = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+  toolbar = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
   left_spacer = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
   right_spacer = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
   gtk_widget_set_hexpand (left_spacer, TRUE);
@@ -470,7 +726,7 @@ activate (GtkApplication *application, gpointer user_data)
       gtk_widget_get_style_context (capture_button), "capture-primary");
   gtk_box_pack_start (GTK_BOX (toolbar), capture_button, FALSE, FALSE, 0);
 
-  region_button = make_mode_button ("Rectangle", "draw-rectangle",
+  region_button = make_mode_button ("Rectangle", "aurel-rectangle-selection",
                                     "Select rectangle mode",
                                     AUREL_CAPTURE_REGION, NULL);
   window_button = make_mode_button ("Window", "window-new-symbolic",
@@ -499,23 +755,26 @@ activate (GtkApplication *application, gpointer user_data)
   gtk_box_pack_start (GTK_BOX (timer_row), state->timer, FALSE, FALSE, 0);
   g_signal_connect (state->timer, "changed", G_CALLBACK (timer_changed), state);
 
-  settings_button = gtk_menu_button_new ();
+  settings_button = gtk_toggle_button_new ();
+  gtk_toggle_button_set_mode (GTK_TOGGLE_BUTTON (settings_button), FALSE);
   gtk_button_set_image (GTK_BUTTON (settings_button),
       gtk_image_new_from_icon_name ("preferences-system-symbolic",
                                    GTK_ICON_SIZE_BUTTON));
   gtk_button_set_always_show_image (GTK_BUTTON (settings_button), TRUE);
   atk_object_set_name (gtk_widget_get_accessible (settings_button),
                        "Capture settings");
-  gtk_widget_set_tooltip_text (settings_button, "Capture settings");
+  gtk_widget_set_tooltip_text (settings_button, "Show capture settings");
   gtk_box_pack_start (GTK_BOX (toolbar), settings_button, FALSE, FALSE, 0);
+  g_signal_connect (settings_button, "toggled",
+                    G_CALLBACK (toggle_settings_panel), state);
   cancel_button = gtk_button_new_from_icon_name ("window-close-symbolic",
                                                   GTK_ICON_SIZE_BUTTON);
   gtk_widget_set_tooltip_text (cancel_button, "Close Aurel Screenshot");
   atk_object_set_name (gtk_widget_get_accessible (cancel_button),
                        "Close Aurel Screenshot");
   gtk_box_pack_start (GTK_BOX (toolbar), cancel_button, FALSE, FALSE, 0);
-  g_signal_connect_swapped (cancel_button, "clicked",
-                            G_CALLBACK (g_application_quit), application);
+  g_signal_connect (cancel_button, "clicked",
+                    G_CALLBACK (close_overlay), state);
   state->status = gtk_label_new ("");
   gtk_widget_set_no_show_all (state->status, TRUE);
   gtk_widget_set_margin_top (state->status, 4);
@@ -523,8 +782,15 @@ activate (GtkApplication *application, gpointer user_data)
   g_signal_connect (window, "key-press-event",
                     G_CALLBACK (overlay_key_press), state);
 
-  popover = make_settings_popover (state, settings_button);
-  gtk_menu_button_set_popover (GTK_MENU_BUTTON (settings_button), popover);
+  state->settings_revealer = gtk_revealer_new ();
+  gtk_revealer_set_transition_type (GTK_REVEALER (state->settings_revealer),
+                                   GTK_REVEALER_TRANSITION_TYPE_NONE);
+  settings_panel = make_settings_panel (state);
+  gtk_container_add (GTK_CONTAINER (state->settings_revealer), settings_panel);
+  gtk_box_pack_start (GTK_BOX (root), state->settings_revealer,
+                      FALSE, TRUE, 0);
+  gtk_revealer_set_reveal_child (GTK_REVEALER (state->settings_revealer),
+                                 FALSE);
 
   gtk_box_pack_start (GTK_BOX (root), state->status, FALSE, FALSE, 0);
 
@@ -534,8 +800,13 @@ activate (GtkApplication *application, gpointer user_data)
                                                       "include-cursor", NULL);
     gboolean include_border = g_key_file_get_boolean (keyfile, "Capture",
                                                       "include-window-border", NULL);
+    gboolean open_editor_after_capture = g_key_file_get_boolean (
+        keyfile, "Capture", "open-editor-after-capture", NULL);
     gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (state->cursor_check), include_cursor);
     gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (state->border_check), include_border);
+    gtk_toggle_button_set_active (
+        GTK_TOGGLE_BUTTON (state->auto_open_editor_check),
+        open_editor_after_capture);
   }
   g_key_file_unref (keyfile);
 
@@ -564,23 +835,129 @@ activate (GtkApplication *application, gpointer user_data)
   state->overlay = window;
   gtk_widget_show_all (window);
   gtk_window_present (GTK_WINDOW (window));
+  gtk_revealer_set_reveal_child (GTK_REVEALER (state->overlay_revealer), TRUE);
   center_overlay_top (state);
+  g_signal_connect (window, "size-allocate",
+                    G_CALLBACK (overlay_size_allocated), state);
+}
+
+/* Use the system's screenshot icon for every window, trying the usual
+ * names in order so it works across icon themes. */
+static void
+setup_app_icon (void)
+{
+  static const gchar *const names[] = {
+    "applets-screenshooter", "xfce4-screenshooter", "org.gnome.Screenshot",
+    "gnome-screenshot", "accessories-screenshot", "camera-photo", NULL
+  };
+  GtkIconTheme *theme = gtk_icon_theme_get_default ();
+  guint i;
+
+  for (i = 0; names[i] != NULL; i++) {
+    if (gtk_icon_theme_has_icon (theme, names[i])) {
+      gtk_window_set_default_icon_name (names[i]);
+      return;
+    }
+  }
+}
+
+static gint
+handle_command_line (GApplication *application,
+                     GApplicationCommandLine *command_line,
+                     gpointer user_data)
+{
+  AppState *state = user_data;
+  GVariantDict *options = g_application_command_line_get_options_dict (command_line);
+  GVariant *editor_option = g_variant_dict_lookup_value (options, "editor", NULL);
+  const gchar *filename = NULL;
+  GError *error = NULL;
+  GdkPixbuf *image;
+
+  setup_app_icon ();
+  if (editor_option == NULL) {
+    g_application_activate (application);
+    return 0;
+  }
+  if (g_variant_is_of_type (editor_option, G_VARIANT_TYPE_STRING))
+    filename = g_variant_get_string (editor_option, NULL);
+  else if (g_variant_is_of_type (editor_option, G_VARIANT_TYPE_BYTESTRING))
+    filename = g_variant_get_bytestring (editor_option);
+  if (filename == NULL) {
+    g_variant_unref (editor_option);
+    g_application_command_line_printerr (command_line,
+                                         "Invalid --editor image path.\n");
+    return 1;
+  }
+
+  state->editor_launch_requested = TRUE;
+
+  if (state->editor != NULL) {
+    gtk_window_present (GTK_WINDOW (state->editor));
+    g_variant_unref (editor_option);
+    return 0;
+  }
+
+  image = gdk_pixbuf_new_from_file (filename, &error);
+  if (image == NULL) {
+    g_application_command_line_printerr (
+        command_line, "Could not open image for editing: %s\n",
+        error != NULL ? error->message : "Unknown error");
+    g_clear_error (&error);
+    state->editor_launch_requested = FALSE;
+    g_variant_unref (editor_option);
+    return 1;
+  }
+  g_variant_unref (editor_option);
+
+  /* A command-line activation may arrive while the overlay is open. Destroy
+   * it before creating the editor so it cannot remain visible in front. */
+  if (state->overlay != NULL) {
+    gtk_widget_destroy (state->overlay);
+    state->overlay = NULL;
+  }
+
+  g_set_object (&state->image, image);
+  g_object_unref (image);
+  state->editor = aurel_editor_open (GTK_APPLICATION (application),
+                                     state->image,
+                                     editor_new_screenshot, state);
+  if (state->editor != NULL)
+    g_signal_connect (state->editor, "destroy",
+                      G_CALLBACK (editor_closed), state);
+  return state->editor != NULL ? 0 : 1;
 }
 
 int
 main (int argc, char **argv)
 {
   GtkApplication *application;
+  GSimpleAction *open_editor_action;
   AppState state = { 0 };
   gint status;
+  const GOptionEntry options[] = {
+    { "editor", 0, 0, G_OPTION_ARG_FILENAME, NULL,
+      "Open an image directly in the screenshot editor", "IMAGE" },
+    { NULL }
+  };
 
   state.backend = aurel_x11_capture_backend_new ();
   application = gtk_application_new ("org.aurel.Screenshot",
-                                     G_APPLICATION_DEFAULT_FLAGS);
+                                     G_APPLICATION_HANDLES_COMMAND_LINE);
   state.application = application;
+  g_application_add_main_option_entries (G_APPLICATION (application), options);
+  g_signal_connect (application, "command-line",
+                    G_CALLBACK (handle_command_line), &state);
+  open_editor_action = g_simple_action_new ("open-editor", NULL);
+  g_signal_connect (open_editor_action, "activate",
+                    G_CALLBACK (open_editor_from_notification), &state);
+  g_action_map_add_action (G_ACTION_MAP (application),
+                           G_ACTION (open_editor_action));
+  g_object_unref (open_editor_action);
   g_signal_connect (application, "activate", G_CALLBACK (activate), &state);
   status = g_application_run (G_APPLICATION (application), argc, argv);
 
+  if (state.clipboard_store_id != 0)
+    g_source_remove (state.clipboard_store_id);
   g_clear_object (&state.image);
   g_clear_object (&state.backend);
   g_clear_object (&application);

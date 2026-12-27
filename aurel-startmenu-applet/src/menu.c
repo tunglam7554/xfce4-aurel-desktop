@@ -1,12 +1,13 @@
-/* The Start Menu window: header, tab bar, application list, search + session footer. */
+/* The Start Menu window: search, tab bar, application list, user + session footer. */
 #include "menu.h"
 #include "app-model.h"
 #include "storage.h"
 #include "session.h"
 #include <string.h>
 #include <math.h>
+#include <glib/gstdio.h>
 
-#define AVATAR_SIZE  44
+#define AVATAR_SIZE  42
 
 typedef enum { VIEW_FAVORITES, VIEW_RECENT, VIEW_ALL, VIEW_CATEGORY } ViewKind;
 
@@ -25,6 +26,11 @@ struct _StartMenu {
   GtkWidget *first_grid_flowbox;
   GtkWidget *hovered_grid_child;
   GtkWidget *tab_box, *tab_scroll;
+  GtkWidget *tab_prev, *tab_next;   /* arrow buttons beside the tab bar */
+  gdouble    tab_drag_start;
+  gboolean   tab_dragging;
+  gboolean   tab_hovered;           /* pointer is over the tab bar */
+  gboolean   tab_follow_active;     /* FALSE once the user scrolls the bar */
   GtkWidget *btn_shutdown, *btn_logout;
   GPtrArray *tabs;                 /* GtkWidget* (buttons) */
 
@@ -41,6 +47,12 @@ struct _StartMenu {
   gchar           *username;
   cairo_surface_t *avatar_surface;
   gboolean         avatar_tried;
+  gchar           *avatar_path;
+  gint64           avatar_mtime_sec;
+  gint64           avatar_mtime_nsec;
+  goffset          avatar_size;
+  guint64          avatar_ino;
+  gint             avatar_scale;
 
   gint64              last_hide_us;
   StartMenuHiddenFunc hidden_cb;
@@ -55,14 +67,17 @@ static const gchar *CSS_FMT =
   ".startmenu-card { background-color: @theme_bg_color; color: @theme_fg_color;"
   "  border: 1px solid alpha(@borders, 0.8); border-radius: 0; margin: 0; box-shadow: none; }"
   ".composited .startmenu-card { margin: 0; border-radius: %dpx; background-clip: padding-box; box-shadow: none; }"
-  ".startmenu-header { padding: 16px 18px 8px 18px; }"
+  ".startmenu-header { padding: 14px 14px 6px 14px; }"
   ".startmenu-username { font-weight: bold; font-size: 110%%; }"
   ".startmenu-tabs { padding: 0 10px; }"
-  "button.sm-tab { border: none; background: none; box-shadow: none; text-shadow: none;"
-  "  border-radius: 6px 6px 0 0; padding: 6px 10px; border-bottom: 2px solid transparent; opacity: 0.75; }"
-  "button.sm-tab:hover { background-color: alpha(@theme_fg_color, 0.08); opacity: 1; }"
-  "button.sm-tab.sm-active { border-bottom-color: @theme_selected_bg_color;"
-  "  background-color: alpha(@theme_selected_bg_color, 0.14); opacity: 1; font-weight: bold; }"
+  "button.sm-tab-arrow { min-width: 24px; padding: 0 2px; min-height: 28px; margin: 4px 2px; border-radius: 999px;"
+  "  background-image: none; background-color: @theme_bg_color; border: 1px solid alpha(@borders, 0.8); }"
+  "button.sm-tab { border: none; box-shadow: none; text-shadow: none; outline: none;"
+  "  background-image: none; background-color: alpha(@theme_fg_color, 0.06);"
+  "  border-radius: 999px; min-height: 28px; padding: 0 14px; margin: 4px 1px; }"
+  "button.sm-tab:hover { background-color: alpha(@theme_fg_color, 0.13); }"
+  "button.sm-tab.sm-active { background-color: @theme_selected_bg_color; font-weight: bold; }"
+  "button.sm-tab.sm-active, button.sm-tab.sm-active label { color: @theme_selected_fg_color; }"
   ".sm-applist { background: transparent; }"
   ".sm-applist row { border-radius: 8px; padding: 6px 10px; margin: 1px 8px;"
   "  transition: background-color 120ms ease; }"
@@ -86,8 +101,8 @@ static const gchar *CSS_FMT =
   ".sm-desc { font-size: 85%%; opacity: 0.65; }"
   ".sm-empty { opacity: 0.6; padding: 32px; }"
   ".startmenu-footer { padding: 10px 14px; border-top: 1px solid alpha(@borders, 0.8); }"
-  ".startmenu-footer entry { border-radius: 18px; min-height: 28px; }"
-  "button.sm-session { border-radius: 18px; min-width: 36px; min-height: 36px; padding: 0; }";
+  ".startmenu-header entry { border-radius: 18px; min-height: 32px; }"
+  "button.sm-session { border-radius: 9999px; min-width: 36px; min-height: 36px; padding: 0; }";
 
 static void rebuild_list (StartMenu *m);
 static void rebuild_tabs (StartMenu *m);
@@ -252,20 +267,51 @@ find_avatar_path (void)
   return found;
 }
 
-static void
+static gboolean
 load_avatar (StartMenu *m, GtkWidget *w)
 {
   gint scale = gtk_widget_get_scale_factor (w), px = AVATAR_SIZE * scale;
   gchar *path = find_avatar_path ();
+  GStatBuf st;
+  gboolean has_stat = FALSE;
   GdkPixbuf *pb;
 
+  if (path != NULL)
+    {
+      if (g_stat (path, &st) == 0)
+        has_stat = TRUE;
+      else
+        g_clear_pointer (&path, g_free);
+    }
+
+  if (m->avatar_tried &&
+      m->avatar_scale == scale &&
+      g_strcmp0 (m->avatar_path, path) == 0 &&
+      (!has_stat ||
+       (m->avatar_mtime_sec == (gint64) st.st_mtim.tv_sec &&
+        m->avatar_mtime_nsec == (gint64) st.st_mtim.tv_nsec &&
+        m->avatar_size == (goffset) st.st_size &&
+        m->avatar_ino == (guint64) st.st_ino)))
+    {
+      g_free (path);
+      return FALSE;
+    }
+
+  g_clear_pointer (&m->avatar_surface, cairo_surface_destroy);
+  g_free (m->avatar_path);
+  m->avatar_path = path;
   m->avatar_tried = TRUE;
-  if (path == NULL)
-    return;
-  pb = gdk_pixbuf_new_from_file (path, NULL);
-  g_free (path);
+  m->avatar_scale = scale;
+  m->avatar_mtime_sec = has_stat ? (gint64) st.st_mtim.tv_sec : 0;
+  m->avatar_mtime_nsec = has_stat ? (gint64) st.st_mtim.tv_nsec : 0;
+  m->avatar_size = has_stat ? (goffset) st.st_size : 0;
+  m->avatar_ino = has_stat ? (guint64) st.st_ino : 0;
+
+  if (m->avatar_path == NULL)
+    return TRUE;
+  pb = gdk_pixbuf_new_from_file (m->avatar_path, NULL);
   if (pb == NULL)
-    return;
+    return TRUE;
   {
     gint pw = gdk_pixbuf_get_width (pb), ph = gdk_pixbuf_get_height (pb), s = MIN (pw, ph);
     GdkPixbuf *sq = gdk_pixbuf_new_subpixbuf (pb, (pw - s) / 2, (ph - s) / 2, s, s);
@@ -278,6 +324,7 @@ load_avatar (StartMenu *m, GtkWidget *w)
     g_object_unref (sq);
   }
   g_object_unref (pb);
+  return TRUE;
 }
 
 static gboolean
@@ -875,9 +922,7 @@ scroll_tabs_to (StartMenu *m, gdouble target, gboolean animate)
 
   if (!animate || !gtk_widget_get_mapped (m->tab_scroll))
     {
-      if (m->context_menu != NULL)
-    gtk_widget_destroy (m->context_menu);
-  if (m->tab_scroll_tick_id != 0)
+      if (m->tab_scroll_tick_id != 0)
         {
           gtk_widget_remove_tick_callback (m->tab_scroll, m->tab_scroll_tick_id);
           m->tab_scroll_tick_id = 0;
@@ -897,6 +942,7 @@ on_tab_scroll_event (GtkWidget *widget, GdkEventScroll *ev, gpointer data)
   GtkAdjustment *h = gtk_scrolled_window_get_hadjustment (GTK_SCROLLED_WINDOW (m->tab_scroll));
   gdouble base = (m->tab_scroll_tick_id != 0) ? m->tab_scroll_target : gtk_adjustment_get_value (h);
   gdouble delta = 0.0;
+  gdouble step = MAX (120.0, gtk_adjustment_get_page_size (h) * 0.4);
 
   (void) widget;
 
@@ -904,18 +950,101 @@ on_tab_scroll_event (GtkWidget *widget, GdkEventScroll *ev, gpointer data)
     {
       gdouble dx = 0.0, dy = 0.0;
       if (gdk_event_get_scroll_deltas ((GdkEvent *) ev, &dx, &dy))
-        delta = (fabs (dx) > fabs (dy) ? dx : dy) * 56.0;
+        delta = (fabs (dx) > fabs (dy) ? dx : dy) * step;
     }
   else if (ev->direction == GDK_SCROLL_UP || ev->direction == GDK_SCROLL_LEFT)
-    delta = -56.0;
+    delta = -step;
   else if (ev->direction == GDK_SCROLL_DOWN || ev->direction == GDK_SCROLL_RIGHT)
-    delta = 56.0;
+    delta = step;
 
   if (delta != 0.0)
-    scroll_tabs_to (m, base + delta, TRUE);
+    {
+      m->tab_follow_active = FALSE;
+      scroll_tabs_to (m, base + delta, TRUE);
+    }
 
   /* Always consume scroll events over the category bar so they never scroll the app list. */
   return TRUE;
+}
+
+static void
+on_tab_arrow_clicked (GtkButton *b, gpointer data)
+{
+  StartMenu *m = data;
+  GtkAdjustment *h = gtk_scrolled_window_get_hadjustment (GTK_SCROLLED_WINDOW (m->tab_scroll));
+  gdouble base = (m->tab_scroll_tick_id != 0) ? m->tab_scroll_target : gtk_adjustment_get_value (h);
+  gdouble step = gtk_adjustment_get_page_size (h) * 0.7;
+
+  m->tab_follow_active = FALSE;
+  scroll_tabs_to (m, base + (GTK_WIDGET (b) == m->tab_prev ? -step : step), TRUE);
+}
+
+static void
+update_tab_arrows (GtkAdjustment *h, gpointer data)
+{
+  StartMenu *m = data;
+  gdouble value = gtk_adjustment_get_value (h);
+  gdouble max_val = gtk_adjustment_get_upper (h) - gtk_adjustment_get_page_size (h);
+
+  /* Shown only while hovered, and only on a side that can still scroll. */
+  gtk_widget_set_visible (m->tab_prev, m->tab_hovered && value > gtk_adjustment_get_lower (h) + 0.5);
+  gtk_widget_set_visible (m->tab_next, m->tab_hovered && value < max_val - 0.5);
+}
+
+static void
+set_tab_hovered (StartMenu *m, gboolean hovered)
+{
+  m->tab_hovered = hovered;
+  update_tab_arrows (gtk_scrolled_window_get_hadjustment (GTK_SCROLLED_WINDOW (m->tab_scroll)), m);
+}
+
+static gboolean
+on_tab_bar_crossing (GtkWidget *w, GdkEventCrossing *ev, gpointer data)
+{
+  (void) w;
+  /* Moving between the bar and its own children is not leaving it. */
+  if (ev->detail != GDK_NOTIFY_INFERIOR)
+    set_tab_hovered (data, ev->type == GDK_ENTER_NOTIFY);
+  return FALSE;
+}
+
+static void
+on_tab_bar_unmap (GtkWidget *w, gpointer data)
+{
+  (void) w;
+  set_tab_hovered (data, FALSE);
+}
+
+static void
+on_tab_drag_begin (GtkGestureDrag *g, gdouble x, gdouble y, gpointer data)
+{
+  StartMenu *m = data;
+  GtkAdjustment *h = gtk_scrolled_window_get_hadjustment (GTK_SCROLLED_WINDOW (m->tab_scroll));
+
+  (void) g;
+  (void) x;
+  (void) y;
+  scroll_tabs_to (m, gtk_adjustment_get_value (h), FALSE);   /* stop any animation */
+  m->tab_drag_start = gtk_adjustment_get_value (h);
+  m->tab_dragging = FALSE;
+}
+
+static void
+on_tab_drag_update (GtkGestureDrag *g, gdouble dx, gdouble dy, gpointer data)
+{
+  StartMenu *m = data;
+
+  (void) dy;
+  if (!m->tab_dragging)
+    {
+      if (!gtk_drag_check_threshold (m->tab_scroll, 0, 0, (gint) dx, 0))
+        return;
+      m->tab_dragging = TRUE;
+      m->tab_follow_active = FALSE;
+      /* Claiming cancels the tab button's click, so a drag never switches tabs. */
+      gtk_gesture_set_state (GTK_GESTURE (g), GTK_EVENT_SEQUENCE_CLAIMED);
+    }
+  scroll_tabs_to (m, m->tab_drag_start - dx, FALSE);
 }
 
 static void
@@ -936,8 +1065,8 @@ ensure_active_tab_visible (StartMenu *m, gboolean animate)
               GtkAdjustment *h = gtk_scrolled_window_get_hadjustment (GTK_SCROLLED_WINDOW (m->tab_scroll));
               gdouble cur = gtk_adjustment_get_value (h);
               gdouble page = gtk_adjustment_get_page_size (h);
-              gdouble left = (gdouble) a.x - 24.0;
-              gdouble right = (gdouble) (a.x + a.width) + 24.0;
+              gdouble left = (gdouble) a.x - 32.0;
+              gdouble right = (gdouble) (a.x + a.width) + 32.0;
 
               if (page > 0)
                 {
@@ -957,7 +1086,10 @@ on_tab_box_size_allocate (GtkWidget *w, GtkAllocation *alloc, gpointer data)
 {
   (void) w;
   (void) alloc;
-  ensure_active_tab_visible (data, FALSE);
+  StartMenu *m = data;
+
+  if (m->tab_follow_active)
+    ensure_active_tab_visible (m, FALSE);
 }
 
 static void
@@ -977,6 +1109,7 @@ update_tab_styles (StartMenu *m)
       else
         gtk_style_context_remove_class (ctx, "sm-active");
     }
+  m->tab_follow_active = TRUE;
   ensure_active_tab_visible (m, TRUE);
 }
 
@@ -1007,6 +1140,7 @@ add_tab (StartMenu *m, const gchar *label, ViewKind kind, const gchar *category)
 
   gtk_button_set_relief (GTK_BUTTON (b), GTK_RELIEF_NONE);
   gtk_widget_set_can_focus (b, FALSE);
+  gtk_widget_add_events (b, GDK_BUTTON1_MOTION_MASK);   /* for drag-to-scroll */
   gtk_style_context_add_class (gtk_widget_get_style_context (b), "sm-tab");
   g_object_set_data (G_OBJECT (b), "kind", GINT_TO_POINTER (kind));
   g_object_set_data_full (G_OBJECT (b), "category", g_strdup (category), g_free);
@@ -1256,11 +1390,39 @@ on_logout_clicked (GtkButton *button, gpointer data)
                             GDK_GRAVITY_NORTH_WEST, NULL);
 }
 
+/* Open Aurel Settings, or the Xfce Settings Manager if it cannot be started. */
+static void
+on_settings_clicked (GtkButton *b, gpointer data)
+{
+  StartMenu *m = data;
+  GError *error = NULL;
+
+  (void) b;
+  start_menu_popdown (m);
+  if (g_spawn_command_line_async ("aurel-settings", NULL))
+    return;
+  if (!g_spawn_command_line_async ("xfce4-settings-manager", &error))
+    {
+      g_warning ("Could not open any settings app: %s", error->message);
+      g_error_free (error);
+    }
+}
+
+/* Same lookup as Whisker Menu: the Xfce icon if the theme has it, else the generic one. */
+static const gchar *
+themed_icon (const gchar *icon, const gchar *fallback)
+{
+  return gtk_icon_theme_has_icon (gtk_icon_theme_get_default (), icon) ? icon : fallback;
+}
+
 static GtkWidget *
 session_button (const gchar *icon, const gchar *tip, GCallback cb, StartMenu *m)
 {
   GtkWidget *b = gtk_button_new_from_icon_name (icon, GTK_ICON_SIZE_LARGE_TOOLBAR);
   gtk_style_context_add_class (gtk_widget_get_style_context (b), "sm-session");
+  /* Keep the button square so the radius makes a circle, not an oval. */
+  gtk_widget_set_halign (b, GTK_ALIGN_CENTER);
+  gtk_widget_set_valign (b, GTK_ALIGN_CENTER);
   gtk_widget_set_tooltip_text (b, tip);
   gtk_widget_set_can_focus (b, FALSE);
   g_signal_connect (b, "clicked", cb, m);
@@ -1365,7 +1527,7 @@ StartMenu *
 start_menu_new (XfcePanelPlugin *plugin)
 {
   StartMenu *m = g_new0 (StartMenu, 1);
-  GtkWidget *vbox, *header, *name, *footer, *sw_tabs;
+  GtkWidget *vbox, *header, *name, *footer, *sw_tabs, *btn_settings;
   GtkCssProvider *css;
   GdkScreen *screen;
   GdkVisual *visual;
@@ -1424,17 +1586,14 @@ start_menu_new (XfcePanelPlugin *plugin)
   gtk_container_add (GTK_CONTAINER (m->window), m->card);
   vbox = m->card;
 
-  /* Header: avatar + username */
-  header = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 12);
+  /* Header: search */
+  header = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
   gtk_style_context_add_class (gtk_widget_get_style_context (header), "startmenu-header");
-  m->avatar = gtk_drawing_area_new ();
-  gtk_widget_set_size_request (m->avatar, AVATAR_SIZE, AVATAR_SIZE);
-  gtk_widget_set_valign (m->avatar, GTK_ALIGN_CENTER);
-  g_signal_connect (m->avatar, "draw", G_CALLBACK (avatar_draw), m);
-  name = gtk_label_new (m->username);
-  gtk_style_context_add_class (gtk_widget_get_style_context (name), "startmenu-username");
-  gtk_box_pack_start (GTK_BOX (header), m->avatar, FALSE, FALSE, 0);
-  gtk_box_pack_start (GTK_BOX (header), name, FALSE, FALSE, 0);
+  m->entry = gtk_search_entry_new ();
+  gtk_entry_set_placeholder_text (GTK_ENTRY (m->entry), "Search apps");
+  g_signal_connect (m->entry, "search-changed", G_CALLBACK (on_search_changed), m);
+  g_signal_connect (m->entry, "activate", G_CALLBACK (on_search_activate), m);
+  gtk_box_pack_start (GTK_BOX (header), m->entry, TRUE, TRUE, 0);
   gtk_box_pack_start (GTK_BOX (vbox), header, FALSE, FALSE, 0);
 
   /* Tab bar (horizontally scrollable, scrollbar hidden, wheel-scrollable) */
@@ -1448,7 +1607,44 @@ start_menu_new (XfcePanelPlugin *plugin)
   gtk_widget_add_events (m->tab_box, GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
   g_signal_connect (m->tab_box, "size-allocate", G_CALLBACK (on_tab_box_size_allocate), m);
   gtk_container_add (GTK_CONTAINER (sw_tabs), m->tab_box);
-  gtk_box_pack_start (GTK_BOX (vbox), sw_tabs, FALSE, FALSE, 0);
+  {
+    GtkWidget *bar = gtk_event_box_new ();
+    GtkWidget *overlay = gtk_overlay_new ();
+    GtkGesture *drag = gtk_gesture_drag_new (sw_tabs);
+    GtkAdjustment *h = gtk_scrolled_window_get_hadjustment (GTK_SCROLLED_WINDOW (sw_tabs));
+
+    gtk_event_controller_set_propagation_phase (GTK_EVENT_CONTROLLER (drag), GTK_PHASE_CAPTURE);
+    g_signal_connect (drag, "drag-begin", G_CALLBACK (on_tab_drag_begin), m);
+    g_signal_connect (drag, "drag-update", G_CALLBACK (on_tab_drag_update), m);
+    g_object_set_data_full (G_OBJECT (sw_tabs), "drag", drag, g_object_unref);
+
+    m->tab_prev = gtk_button_new_from_icon_name ("pan-start-symbolic", GTK_ICON_SIZE_MENU);
+    m->tab_next = gtk_button_new_from_icon_name ("pan-end-symbolic", GTK_ICON_SIZE_MENU);
+    for (int i = 0; i < 2; i++)
+      {
+        GtkWidget *arrow = i == 0 ? m->tab_prev : m->tab_next;
+        gtk_button_set_relief (GTK_BUTTON (arrow), GTK_RELIEF_NONE);
+        gtk_widget_set_can_focus (arrow, FALSE);
+        gtk_style_context_add_class (gtk_widget_get_style_context (arrow), "sm-tab-arrow");
+        gtk_widget_add_events (arrow, GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
+        g_signal_connect (arrow, "clicked", G_CALLBACK (on_tab_arrow_clicked), m);
+        g_signal_connect (arrow, "scroll-event", G_CALLBACK (on_tab_scroll_event), m);
+        gtk_widget_set_halign (arrow, i == 0 ? GTK_ALIGN_START : GTK_ALIGN_END);
+        gtk_widget_set_no_show_all (arrow, TRUE);
+        gtk_image_set_pixel_size (GTK_IMAGE (gtk_button_get_image (GTK_BUTTON (arrow))), 16);
+        gtk_overlay_add_overlay (GTK_OVERLAY (overlay), arrow);
+      }
+    g_signal_connect (h, "value-changed", G_CALLBACK (update_tab_arrows), m);
+    g_signal_connect (h, "changed", G_CALLBACK (update_tab_arrows), m);
+
+    gtk_container_add (GTK_CONTAINER (overlay), sw_tabs);
+    gtk_container_add (GTK_CONTAINER (bar), overlay);
+    gtk_widget_add_events (bar, GDK_ENTER_NOTIFY_MASK | GDK_LEAVE_NOTIFY_MASK);
+    g_signal_connect (bar, "enter-notify-event", G_CALLBACK (on_tab_bar_crossing), m);
+    g_signal_connect (bar, "leave-notify-event", G_CALLBACK (on_tab_bar_crossing), m);
+    g_signal_connect (bar, "unmap", G_CALLBACK (on_tab_bar_unmap), m);
+    gtk_box_pack_start (GTK_BOX (vbox), bar, FALSE, FALSE, 0);
+  }
 
   /* Application views (List + Grid) */
   m->view_stack = gtk_stack_new ();
@@ -1491,15 +1687,20 @@ start_menu_new (XfcePanelPlugin *plugin)
 
   gtk_box_pack_start (GTK_BOX (vbox), m->view_stack, TRUE, TRUE, 0);
 
-  /* Footer: search + session buttons */
+  /* Footer: avatar + username + session buttons */
   footer = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
   gtk_style_context_add_class (gtk_widget_get_style_context (footer), "startmenu-footer");
-  m->entry = gtk_search_entry_new ();
-  gtk_entry_set_placeholder_text (GTK_ENTRY (m->entry), "Search apps");
-  g_signal_connect (m->entry, "search-changed", G_CALLBACK (on_search_changed), m);
-  g_signal_connect (m->entry, "activate", G_CALLBACK (on_search_activate), m);
-  m->btn_shutdown = session_button ("system-shutdown-symbolic", "Shut down", G_CALLBACK (on_shutdown_clicked), m);
-  m->btn_logout = session_button ("system-log-out-symbolic", "Log out", G_CALLBACK (on_logout_clicked), m);
+  m->avatar = gtk_drawing_area_new ();
+  gtk_widget_set_size_request (m->avatar, AVATAR_SIZE, AVATAR_SIZE);
+  gtk_widget_set_valign (m->avatar, GTK_ALIGN_CENTER);
+  g_signal_connect (m->avatar, "draw", G_CALLBACK (avatar_draw), m);
+  name = gtk_label_new (m->username);
+  gtk_label_set_xalign (GTK_LABEL (name), 0.0);
+  gtk_label_set_ellipsize (GTK_LABEL (name), PANGO_ELLIPSIZE_END);
+  gtk_style_context_add_class (gtk_widget_get_style_context (name), "startmenu-username");
+  btn_settings = session_button (themed_icon ("org.xfce.settings.manager", "preferences-desktop"), "Settings", G_CALLBACK (on_settings_clicked), m);
+  m->btn_shutdown = session_button (themed_icon ("xfsm-shutdown", "system-shutdown"), "Shut down", G_CALLBACK (on_shutdown_clicked), m);
+  m->btn_logout = session_button (themed_icon ("xfsm-logout", "system-log-out"), "Log out", G_CALLBACK (on_logout_clicked), m);
   if (!session_is_available ())
     {
       gtk_widget_set_sensitive (m->btn_shutdown, FALSE);
@@ -1507,7 +1708,9 @@ start_menu_new (XfcePanelPlugin *plugin)
       gtk_widget_set_tooltip_text (m->btn_shutdown, "Session manager unavailable");
       gtk_widget_set_tooltip_text (m->btn_logout, "Session manager unavailable");
     }
-  gtk_box_pack_start (GTK_BOX (footer), m->entry, TRUE, TRUE, 0);
+  gtk_box_pack_start (GTK_BOX (footer), m->avatar, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (footer), name, TRUE, TRUE, 0);
+  gtk_box_pack_start (GTK_BOX (footer), btn_settings, FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (footer), m->btn_shutdown, FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (footer), m->btn_logout, FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (vbox), footer, FALSE, FALSE, 0);
@@ -1541,8 +1744,8 @@ start_menu_free (StartMenu *m)
   g_signal_handlers_disconnect_by_data (m->monitor, m);
   g_object_unref (m->monitor);
   gtk_widget_destroy (m->window);
-  if (m->avatar_surface != NULL)
-    cairo_surface_destroy (m->avatar_surface);
+  g_clear_pointer (&m->avatar_surface, cairo_surface_destroy);
+  g_free (m->avatar_path);
   app_model_free (m->model);
   storage_free (m->storage);
   g_ptr_array_unref (m->tabs);
@@ -1590,6 +1793,8 @@ start_menu_popup (StartMenu *m, GtkWidget *attach)
   gint x, y;
 
   ensure_model (m);
+  if (load_avatar (m, m->avatar))
+    gtk_widget_queue_draw (m->avatar);
   apply_startup_tab (m);
   apply_popup_size (m, attach);
   g_signal_handlers_block_by_func (m->entry, on_search_changed, m);

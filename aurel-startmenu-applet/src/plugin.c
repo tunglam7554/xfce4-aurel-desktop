@@ -16,6 +16,50 @@ typedef struct {
   gboolean         ignore_toggle;
 } StartPlugin;
 
+/* The panel icon is shown through GtkImage; symbolic icons are recolored with the widget's
+   foreground color, i.e. the panel's theme (incl. the panel's dark mode), not the system theme.
+   Fallback chain: chosen icon -> bundled dot grid -> start-here-symbolic -> start-here. */
+static void
+apply_panel_icon (StartPlugin *p)
+{
+  GtkIconTheme *theme = gtk_icon_theme_get_for_screen (gtk_widget_get_screen (p->image));
+  const MenuSettings *s = &p->settings;
+  gboolean done = FALSE;
+
+  if (s->panel_icon_mode == PANEL_ICON_CUSTOM && s->panel_icon_path[0] != '\0' &&
+      g_file_test (s->panel_icon_path, G_FILE_TEST_IS_REGULAR))
+    {
+      GFile *file = g_file_new_for_path (s->panel_icon_path);
+      GIcon *icon = g_file_icon_new (file);
+      gtk_image_set_from_gicon (GTK_IMAGE (p->image), icon, GTK_ICON_SIZE_BUTTON);
+      g_object_unref (icon);
+      g_object_unref (file);
+      done = TRUE;
+    }
+
+  if (!done && s->panel_icon_mode != PANEL_ICON_SYMBOLIC &&
+      gtk_icon_theme_has_icon (theme, SM_PANEL_ICON_GRID_NAME))
+    {
+      gtk_image_set_from_icon_name (GTK_IMAGE (p->image), SM_PANEL_ICON_GRID_NAME, GTK_ICON_SIZE_BUTTON);
+      done = TRUE;
+    }
+
+  if (!done)
+    gtk_image_set_from_icon_name (GTK_IMAGE (p->image),
+                                  gtk_icon_theme_has_icon (theme, "start-here-symbolic")
+                                    ? "start-here-symbolic" : "start-here",
+                                  GTK_ICON_SIZE_BUTTON);
+
+  gtk_image_set_pixel_size (GTK_IMAGE (p->image), xfce_panel_plugin_get_icon_size (p->plugin));
+}
+
+static void
+on_icon_theme_changed (GtkIconTheme *theme, StartPlugin *p)
+{
+  (void) theme;
+  apply_panel_icon (p);
+}
+
 static void
 on_menu_hidden (gpointer data)
 {
@@ -87,6 +131,7 @@ on_settings_changed (const MenuSettings *settings, gpointer data)
   StartPlugin *p = data;
   p->settings = *settings;
   start_menu_apply_settings (p->menu, &p->settings);
+  apply_panel_icon (p);
 }
 
 static void
@@ -122,6 +167,8 @@ static void
 on_free_data (XfcePanelPlugin *plugin, StartPlugin *p)
 {
   (void) plugin;
+  g_signal_handlers_disconnect_by_func (gtk_icon_theme_get_for_screen (gtk_widget_get_screen (p->image)),
+                                        G_CALLBACK (on_icon_theme_changed), p);
   if (p->settings_dialog != NULL)
     gtk_widget_destroy (p->settings_dialog);
   start_ipc_free (p->ipc);
@@ -141,8 +188,11 @@ construct (XfcePanelPlugin *plugin)
   start_menu_set_hidden_callback (p->menu, on_menu_hidden, p);
 
   p->button = xfce_panel_create_toggle_button ();
-  p->image = gtk_image_new_from_icon_name ("start-here", GTK_ICON_SIZE_BUTTON);
+  p->image = gtk_image_new ();
   gtk_container_add (GTK_CONTAINER (p->button), p->image);
+  apply_panel_icon (p);
+  g_signal_connect (gtk_icon_theme_get_for_screen (gtk_widget_get_screen (p->image)),
+                    "changed", G_CALLBACK (on_icon_theme_changed), p);
   gtk_widget_set_tooltip_text (p->button, "Start Menu");
   gtk_container_add (GTK_CONTAINER (plugin), p->button);
   gtk_widget_show_all (p->button);

@@ -164,6 +164,7 @@ set_done (gboolean ok, const GError *error, gpointer data)
     {
       gchar *message = cc_dbus_error_message (error);
       cc_service_set_error (s, message);
+      g_warning ("Power Profile change failed: %s", message);
       g_free (message);
     }
   else if (((Priv *) s->priv)->conn)

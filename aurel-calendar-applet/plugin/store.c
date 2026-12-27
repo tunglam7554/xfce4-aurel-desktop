@@ -20,7 +20,9 @@ void store_default_settings(AppletSettings *s) {
     s->week_starts_sunday = 0;
     s->show_week_numbers = 1;
     s->show_panel_icon = 1;
+    s->show_badge_icon = 1;
     s->panel_preset = 0;
+    s->panel_layout = 0;
 }
 
 static void build_settings_path(const PanelApi *api, char *out, size_t out_sz, int create_dir) {
@@ -67,6 +69,7 @@ void store_load_settings(const PanelApi *api, AppletSettings *s) {
         s->week_starts_sunday = read_bool_or_default(api, kf, "week_starts_sunday", 0);
         s->show_week_numbers = read_bool_or_default(api, kf, "show_week_numbers", 1);
         s->show_panel_icon = read_bool_or_default(api, kf, "show_panel_icon", 1);
+        s->show_badge_icon = read_bool_or_default(api, kf, "show_badge_icon", 1);
 
         char *preset = api->g_key_file_get_string(kf, "calendar", "panel_preset", NULL);
         if (preset) {
@@ -75,6 +78,15 @@ void store_load_settings(const PanelApi *api, AppletSettings *s) {
                 s->panel_preset = p;
             }
             api->g_free(preset);
+        }
+
+        char *layout = api->g_key_file_get_string(kf, "calendar", "panel_layout", NULL);
+        if (layout) {
+            int l = atoi(layout);
+            if (l >= 0 && l <= 2) {
+                s->panel_layout = l;
+            }
+            api->g_free(layout);
         }
     }
     api->g_key_file_free(kf);
@@ -94,10 +106,15 @@ void store_save_settings(const PanelApi *api, const AppletSettings *s) {
     api->g_key_file_set_boolean(kf, "calendar", "week_starts_sunday", s->week_starts_sunday);
     api->g_key_file_set_boolean(kf, "calendar", "show_week_numbers", s->show_week_numbers);
     api->g_key_file_set_boolean(kf, "calendar", "show_panel_icon", s->show_panel_icon);
+    api->g_key_file_set_boolean(kf, "calendar", "show_badge_icon", s->show_badge_icon);
 
     char preset_str[8];
     snprintf(preset_str, sizeof(preset_str), "%d", s->panel_preset);
     api->g_key_file_set_string(kf, "calendar", "panel_preset", preset_str);
+
+    char layout_str[8];
+    snprintf(layout_str, sizeof(layout_str), "%d", s->panel_layout);
+    api->g_key_file_set_string(kf, "calendar", "panel_layout", layout_str);
 
     api->g_key_file_save_to_file(kf, path, NULL);
     api->g_key_file_free(kf);
@@ -235,6 +252,17 @@ void cal_resolve_panel_strftime(const AppletSettings *s, char *out, size_t out_s
     const char *time_tok = s->use_24h
         ? (s->show_seconds_panel ? "%H:%M:%S" : "%H:%M")
         : (s->show_seconds_panel ? "%-I:%M:%S %p" : "%-I:%M %p");
+
+    /* Two-line layouts; the "time only" preset has no date, so it stays on one line. */
+    if (s->panel_layout != 0 && s->panel_preset != 3) {
+        const char *date_tok = s->panel_preset == 1 ? "%b %d"
+                             : s->panel_preset == 2 ? "%Y-%m-%d"
+                             : "%a, %b %d";
+        snprintf(out, out_sz, "%s\n%s",
+                 s->panel_layout == 1 ? time_tok : date_tok,
+                 s->panel_layout == 1 ? date_tok : time_tok);
+        return;
+    }
 
     switch (s->panel_preset) {
     case 1:

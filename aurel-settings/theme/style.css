@@ -1,6 +1,16 @@
 /* Layout and type only. No colors: everything inherits from the GTK theme. */
 .settings-sidebar {
   background-color: @theme_base_color;
+  border-bottom-left-radius: 12px;
+}
+.settings-sidebar scrolledwindow,
+.settings-sidebar viewport,
+.settings-navigation {
+  background-color: transparent;
+}
+.settings-navigation row {
+  border-radius: 8px;
+  margin: 0 6px;
 }
 .settings-navigation row:selected {
   box-shadow: none;
@@ -34,6 +44,10 @@
   background-color: @theme_base_color;
   border: 1px solid @borders;
   border-radius: 14px;
+}
+.appearance-card list,
+.appearance-card list row {
+  background-color: transparent;
 }
 .wallpaper-preview-controls > border {
   background-color: alpha(@theme_base_color, 0.94);
@@ -71,6 +85,12 @@
 }
 .appearance-style-caption {
   color: @theme_fg_color;
+  border-radius: 999px;
+  padding: 2px 12px;
+}
+.appearance-style-choice:checked .appearance-style-caption {
+  background-color: @theme_selected_bg_color;
+  color: @theme_selected_fg_color;
 }
 .style-preview-no-wallpaper {
   background-color: transparent;
@@ -125,4 +145,113 @@
 .wallpaper-gallery flowboxchild:selected {
   background-color: transparent;
   box-shadow: none;
+}
+.about-hero > border {
+  background-color: @theme_base_color;
+  border: 1px solid @borders;
+  border-radius: 16px;
+}
+.about-os-title {
+  font-size: 22px;
+  font-weight: 700;
+  color: @theme_fg_color;
+}
+.about-badge {
+  background-color: alpha(@theme_selected_bg_color, 0.14);
+  color: @theme_selected_bg_color;
+  border: 1px solid alpha(@theme_selected_bg_color, 0.25);
+  border-radius: 999px;
+  padding: 3px 12px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.about-section-heading {
+  font-weight: 600;
+  opacity: 0.85;
+}
+.user-avatar-button {
+  padding: 2px;
+  border-radius: 999px;
+  background-color: transparent;
+  box-shadow: none;
+}
+.user-avatar-button:hover {
+  background-color: alpha(@theme_selected_bg_color, 0.12);
+}
+.user-display-name {
+  font-size: 22px;
+  font-weight: 700;
+  color: @theme_fg_color;
+}
+.user-status-ok {
+  color: @success_color;
+  font-size: 12px;
+}
+.user-status-warning {
+  color: @warning_color;
+  font-size: 12px;
+}
+.user-status-error {
+  color: @error_color;
+  font-size: 12px;
+}
+.datetime-clock-time {
+  font-size: 38px;
+  font-weight: 700;
+  color: @theme_fg_color;
+  font-feature-settings: "tnum";
+}
+.datetime-clock-date {
+  font-size: 14px;
+  opacity: 0.78;
+  color: @theme_fg_color;
+}
+
+.datetime-zone-time {
+    font-size: 1.6em;
+    font-weight: bold;
+}
+
+/* Keep row hover/focus backgrounds inside the rounded card. */
+list.card-list {
+    background: transparent;
+    padding: 4px;
+}
+
+list.card-list row {
+    border-radius: 9px;
+    -gtk-outline-radius: 9px;
+}
+
+/* Advanced settings grid tiles. */
+.advanced-tile {
+  background-image: none;
+  background-color: transparent;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  box-shadow: none;
+  padding: 14px 8px;
+}
+.advanced-tile:hover {
+  background-color: alpha(@theme_selected_bg_color, 0.08);
+}
+.advanced-tile:focus {
+  border-color: alpha(@theme_selected_bg_color, 0.68);
+}
+
+/* Region headers line up with the rows of the list below them. */
+expander.tz-region title {
+    padding: 12px 14px;
+}
+
+/* Placeholders while images load. */
+@keyframes skeleton-pulse {
+  from { background-color: alpha(@theme_fg_color, 0.06); }
+  to { background-color: alpha(@theme_fg_color, 0.16); }
+}
+.skeleton,
+.wallpaper-gallery-card.skeleton {
+  background-image: none;
+  border-radius: 10px;
+  animation: skeleton-pulse 0.8s ease-in-out infinite alternate;
 }

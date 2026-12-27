@@ -6,11 +6,17 @@ floating Capture Overlay directly; there is no main capture window.
 ## Current scope
 
 - X11 full-screen capture, active-window capture, and rectangle selection.
+- Screen flash and shutter sound after a successful capture. The sound is the
+  `screen-capture` event from `sound-theme-freedesktop`.
+- On-screen countdown during a capture delay.
 - Optional cursor capture and active-window decorations.
 - Capture delays of None, 3, 5, and 10 seconds, with the last mode and delay
   remembered in `~/.config/aurel-screenshot/settings.ini`.
-- The original capture is copied to the clipboard and opened in a basic
-  Screenshot Editor window with Save and Copy actions.
+- The original capture is copied to the clipboard. The Screenshot Editor can
+  open automatically after capture, or from a desktop notification when clicked.
+- The editor uses a separate document and canvas module with fit-to-window,
+  zoom, middle-button panning, annotations, crop, undo/redo, PNG save,
+  clipboard copy, and a New Screenshot action.
 - A GLib asynchronous backend interface intended to support a future
   XDG Desktop Portal implementation.
 
@@ -18,8 +24,7 @@ The overlay opens at the top center of the screen with Rectangle, Window, and
 Full Screen choices visible in its bar. The last used mode is selected
 automatically. Select a mode, then press **Capture**. Window mode currently
 captures the active window; click-to-select window picking is still to be
-added. Wayland portal support, annotation, crop, undo/redo, and sharing are not
-implemented yet.
+added. Wayland portal support and sharing are not implemented yet.
 
 ## Build dependencies
 
@@ -28,7 +33,7 @@ On Debian or Ubuntu:
 ```sh
 sudo apt install build-essential meson ninja-build pkg-config \
   libgtk-3-dev libxfce4ui-2-dev libx11-dev libxi-dev libxext-dev \
-  libcairo2-dev
+  libcairo2-dev libcanberra-dev
 ```
 
 `libxfixes-dev` is optional; without it the upstream capture code uses its
@@ -40,6 +45,12 @@ Build and run:
 meson setup build
 meson compile -C build
 ./build/aurel-screenshot
+```
+
+Open an existing image directly in the editor:
+
+```sh
+aurel-screenshot --editor /path/to/screenshot.png
 ```
 
 ## Reuse and licensing

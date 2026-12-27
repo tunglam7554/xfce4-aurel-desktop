@@ -1,7 +1,10 @@
 use crate::{pages::PAGES, widgets};
 use gtk::prelude::*;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
+
+type Unbuilt = Rc<RefCell<HashMap<&'static str, (&'static crate::pages::Page, gtk::Box)>>>;
 
 pub fn run() {
     let app = gtk::Application::new(Some("com.aurel.Settings"), Default::default());
@@ -11,8 +14,12 @@ pub fn run() {
 
 fn build_ui(app: &gtk::Application) {
     load_app_css();
+    crate::cache::prune();
+    // The system "Settings" icon from the active icon theme.
+    gtk::Window::set_default_icon_name("preferences-system");
     let window = gtk::ApplicationWindow::new(app);
     window.set_default_size(1000, 680);
+    window.set_position(gtk::WindowPosition::Center);
 
     let header = gtk::HeaderBar::new();
     header.set_show_close_button(true);
@@ -25,6 +32,9 @@ fn build_ui(app: &gtk::Application) {
     stack.set_hhomogeneous(false);
     stack.set_vhomogeneous(false);
     let page_header = widgets::PageHeader::new();
+    // Pages start as empty shells and are built on first visit, so startup
+    // does not wait for every page to read its settings.
+    let mut unbuilt = HashMap::new();
     for page in PAGES {
         let description = if page.id == "appearance" {
             ""
@@ -32,9 +42,10 @@ fn build_ui(app: &gtk::Application) {
             page.description
         };
         let (scrolled, body) = widgets::page_shell(description);
-        (page.build)(&body, page_header.clone());
+        unbuilt.insert(page.id, (page, body));
         stack.add_named(&scrolled, page.id);
     }
+    let unbuilt: Unbuilt = Rc::new(RefCell::new(unbuilt));
 
     // Sidebar: search + page list
     let search = gtk::SearchEntry::new();
@@ -47,6 +58,7 @@ fn build_ui(app: &gtk::Application) {
 
     let list = gtk::ListBox::new();
     list.set_selection_mode(gtk::SelectionMode::Single);
+    list.set_margin_bottom(10);
     list.style_context().add_class("settings-navigation");
     let current_page = Rc::new(RefCell::new(None::<String>));
     let page_history = Rc::new(RefCell::new(Vec::<String>::new()));
@@ -87,6 +99,7 @@ fn build_ui(app: &gtk::Application) {
         let page_header = page_header.clone();
         let current_page = current_page.clone();
         let page_history = page_history.clone();
+        let unbuilt = unbuilt.clone();
         list.connect_row_selected(move |_, row| {
             if let Some(row) = row {
                 navigate_to_page(
@@ -96,6 +109,7 @@ fn build_ui(app: &gtk::Application) {
                     &page_header,
                     &current_page,
                     &page_history,
+                    &unbuilt,
                     true,
                 );
             }
@@ -116,6 +130,9 @@ fn build_ui(app: &gtk::Application) {
 
     let scrolled = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
     scrolled.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scrolled.set_propagate_natural_width(false);
+    scrolled.set_propagate_natural_height(false);
+    scrolled.set_min_content_height(0);
     scrolled.set_vexpand(true);
     scrolled.add(&list);
 
@@ -133,6 +150,7 @@ fn build_ui(app: &gtk::Application) {
         let page_header = page_header.clone();
         let current_page = current_page.clone();
         let page_history = page_history.clone();
+        let unbuilt = unbuilt.clone();
         page_header.back_button().connect_clicked(move |_| {
             if page_header.back_from_subpage() {
                 page_header.set_back_enabled(!page_history.borrow().is_empty());
@@ -147,6 +165,7 @@ fn build_ui(app: &gtk::Application) {
                     &page_header,
                     &current_page,
                     &page_history,
+                    &unbuilt,
                     false,
                 );
             } else {
@@ -157,12 +176,31 @@ fn build_ui(app: &gtk::Application) {
 
     let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     root.pack_start(&sidebar, false, false, 0);
-    root.pack_start(&gtk::Separator::new(gtk::Orientation::Vertical), false, false, 0);
     let page_content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     page_content.pack_start(&page_header.widget(), false, false, 0);
     page_content.pack_start(&stack, true, true, 0);
     root.pack_start(&page_content, true, true, 0);
     window.add(&root);
+
+    {
+        let back = page_header.back_button();
+        window.connect_key_press_event(move |window, event| {
+            // Escape first clears a search field that has text.
+            let searching = window
+                .focused_widget()
+                .and_then(|w| w.downcast::<gtk::SearchEntry>().ok())
+                .is_some_and(|entry| !entry.text().is_empty());
+            if event.keyval() == gtk::gdk::keys::constants::Escape
+                && !searching
+                && back.is_visible()
+                && back.is_sensitive()
+            {
+                back.clicked();
+                return gtk::glib::Propagation::Stop;
+            }
+            gtk::glib::Propagation::Proceed
+        });
+    }
 
     select_page(&list, "network");
     window.show_all();
@@ -175,6 +213,7 @@ fn navigate_to_page(
     page_header: &widgets::PageHeader,
     current_page: &Rc<RefCell<Option<String>>>,
     page_history: &Rc<RefCell<Vec<String>>>,
+    unbuilt: &Unbuilt,
     record_history: bool,
 ) {
     if current_page.borrow().as_deref() == Some(page_id) {
@@ -185,6 +224,32 @@ fn navigate_to_page(
     }
 
     let previous = current_page.borrow().clone();
+    if let Some(ref prev_id) = previous {
+        if page_header.has_unsaved_changes(prev_id) {
+            let parent = stack
+                .toplevel()
+                .and_then(|w| w.downcast::<gtk::Window>().ok());
+            let dialog = gtk::MessageDialog::new(
+                parent.as_ref(),
+                gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+                gtk::MessageType::Warning,
+                gtk::ButtonsType::None,
+                "You have unsaved changes",
+            );
+            dialog.set_secondary_text(Some(
+                "Discard your unsaved edits and leave this page?",
+            ));
+            dialog.add_button("Stay", gtk::ResponseType::Cancel);
+            let discard = dialog.add_button("Discard Changes", gtk::ResponseType::Accept);
+            discard.style_context().add_class("destructive-action");
+            let response = dialog.run();
+            dialog.close();
+            if response != gtk::ResponseType::Accept {
+                select_page(list, prev_id);
+                return;
+            }
+        }
+    }
     if record_history {
         if let Some(previous) = previous {
             page_history.borrow_mut().push(previous);
@@ -193,6 +258,12 @@ fn navigate_to_page(
     *current_page.borrow_mut() = Some(page_id.to_owned());
     if let Some(page) = PAGES.iter().find(|page| page.id == page_id) {
         page_header.set_page(page.name);
+    }
+    // Release the borrow before building: a page may trigger navigation.
+    let pending = unbuilt.borrow_mut().remove(page_id);
+    if let Some((page, body)) = pending {
+        (page.build)(&body, page_header.clone());
+        body.show_all();
     }
     stack.set_visible_child_name(page_id);
     page_header.set_back_enabled(!page_history.borrow().is_empty());
@@ -222,8 +293,8 @@ fn navigation_row(page: &crate::pages::Page) -> gtk::ListBoxRow {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     content.set_margin_start(10);
     content.set_margin_end(10);
-    content.set_margin_top(8);
-    content.set_margin_bottom(8);
+    content.set_margin_top(6);
+    content.set_margin_bottom(6);
     content.pack_start(
         &gtk::Image::from_icon_name(Some(page.icon), gtk::IconSize::Menu),
         false,
@@ -232,6 +303,7 @@ fn navigation_row(page: &crate::pages::Page) -> gtk::ListBoxRow {
     );
     let label = gtk::Label::new(Some(page.name));
     label.set_xalign(0.0);
+    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
     content.pack_start(&label, true, true, 0);
     row.add(&content);
     row

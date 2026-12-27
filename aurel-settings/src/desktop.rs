@@ -51,13 +51,17 @@ pub fn build(page_body: &gtk::Box, page_header: crate::widgets::PageHeader) {
     current_preview.set_hexpand(true);
     current_preview.set_vexpand(true);
     let preview_pixbuf = Rc::new(RefCell::new(None::<gtk::gdk_pixbuf::Pixbuf>));
+    let preview_style = Rc::new(Cell::new(4));
     {
         let preview_pixbuf = preview_pixbuf.clone();
+        let preview_style = preview_style.clone();
         current_preview.connect_draw(move |area, context| {
             let width = area.allocated_width() as f64;
             let height = area.allocated_height() as f64;
             if let Some(image) = preview_pixbuf.borrow().as_ref() {
-                draw_cover_pixbuf(context, width, height, image, 14.0);
+                draw_preview_pixbuf(context, width, height, image, 14.0, preview_style.get());
+            } else if area.style_context().has_class("skeleton") {
+                gtk::render_background(&area.style_context(), context, 0.0, 0.0, width, height);
             }
             gtk::glib::Propagation::Proceed
         });
@@ -224,6 +228,7 @@ pub fn build(page_body: &gtk::Box, page_header: crate::widgets::PageHeader) {
         let style_combo = style_combo.clone();
         let current_preview = current_preview.clone();
         let preview_pixbuf = preview_pixbuf.clone();
+        let preview_style = preview_style.clone();
         let empty_preview = empty_preview.clone();
         let gallery = gallery.clone();
         let gallery_more = gallery_more.clone();
@@ -261,6 +266,8 @@ pub fn build(page_body: &gtk::Box, page_header: crate::widgets::PageHeader) {
                             .map(|(id, _, _)| *id)
                             .unwrap_or("zoomed");
                         style_combo.set_active_id(Some(id));
+                        preview_style.set(value);
+                        current_preview.queue_draw();
                     }
                     Err(error) => set_status(&status, Some(&error)),
                 }
@@ -426,6 +433,8 @@ pub fn build(page_body: &gtk::Box, page_header: crate::widgets::PageHeader) {
         let status = status.clone();
         let monitor_combo = monitor_combo.clone();
         let style_combo = style_combo.clone();
+        let current_preview = current_preview.clone();
+        let preview_style = preview_style.clone();
         let updating = updating.clone();
         style_combo.connect_changed(move |combo| {
             if updating.get() {
@@ -441,7 +450,11 @@ pub fn build(page_body: &gtk::Box, page_header: crate::widgets::PageHeader) {
                 return;
             };
             match config::set_image_style(&monitor, config::active_workspace(), *style) {
-                Ok(()) => set_status(&status, None),
+                Ok(()) => {
+                    preview_style.set(*style);
+                    current_preview.queue_draw();
+                    set_status(&status, None);
+                }
                 Err(error) => set_status(&status, Some(&error)),
             }
         });
@@ -784,24 +797,49 @@ fn show_wallpaper(
     fallback: &gtk::Image,
     path: Option<&Path>,
 ) {
-    let image = path
-        .filter(|path| path.is_file())
-        .and_then(|path| gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(path, 1920, 1920, true).ok());
-    *preview.borrow_mut() = image;
-    if preview.borrow().is_some() {
-        fallback.hide();
-    } else {
-        fallback.set_from_icon_name(
-            Some(if path.is_some() {
-                "image-missing-symbolic"
-            } else {
-                "image-x-generic-symbolic"
-            }),
-            gtk::IconSize::Dialog,
-        );
-        fallback.show();
+    let file = path.filter(|path| path.is_file()).map(Path::to_path_buf);
+    // The widget name records which image was last asked for.
+    let key = file.as_ref().map(|file| file.to_string_lossy().into_owned()).unwrap_or_default();
+    if !key.is_empty() && area.widget_name() == key.as_str() {
+        return;
     }
-    area.queue_draw();
+    area.set_widget_name(&key);
+    let Some(file) = file else {
+        *preview.borrow_mut() = None;
+        area.style_context().remove_class("skeleton");
+        show_fallback(fallback, path.is_some());
+        area.queue_draw();
+        return;
+    };
+    fallback.hide();
+    // A previous image stays visible while the next one loads.
+    if preview.borrow().is_none() {
+        area.style_context().add_class("skeleton");
+    }
+    let (area, preview, fallback) = (area.clone(), preview.clone(), fallback.clone());
+    crate::widgets::load_image(&file, 1920, 1920, move |image| {
+        if area.widget_name() != key.as_str() {
+            return;
+        }
+        if image.is_none() {
+            show_fallback(&fallback, true);
+        }
+        *preview.borrow_mut() = image;
+        area.style_context().remove_class("skeleton");
+        area.queue_draw();
+    });
+}
+
+fn show_fallback(fallback: &gtk::Image, missing: bool) {
+    fallback.set_from_icon_name(
+        Some(if missing {
+            "image-missing-symbolic"
+        } else {
+            "image-x-generic-symbolic"
+        }),
+        gtk::IconSize::Dialog,
+    );
+    fallback.show();
 }
 
 fn rounded_preview_rectangle(
@@ -825,6 +863,77 @@ fn rounded_preview_rectangle(
         2.0 * std::f64::consts::PI,
     );
     context.close_path();
+}
+
+fn draw_preview_pixbuf(
+    context: &gtk::cairo::Context,
+    width: f64,
+    height: f64,
+    image: &gtk::gdk_pixbuf::Pixbuf,
+    radius: f64,
+    style: i32,
+) {
+    let image_width = image.width() as f64;
+    let image_height = image.height() as f64;
+    if width <= 0.0 || height <= 0.0 || image_width <= 0.0 || image_height <= 0.0 {
+        return;
+    }
+
+    let _ = context.save();
+    rounded_preview_rectangle(context, width, height, radius);
+    context.clip();
+
+    match style {
+        // Centered
+        1 => {
+            let offset_x = (width - image_width) / 2.0;
+            let offset_y = (height - image_height) / 2.0;
+            context.set_source_pixbuf(image, offset_x, offset_y);
+            let _ = context.paint();
+        }
+        // Tiled
+        2 => {
+            let scale = 0.5_f64.min((width / 2.0) / image_width).min((height / 2.0) / image_height);
+            let _ = context.scale(scale, scale);
+            context.set_source_pixbuf(image, 0.0, 0.0);
+            context.source().set_extend(gtk::cairo::Extend::Repeat);
+            let _ = context.paint();
+        }
+        // Stretched
+        3 => {
+            context.scale(width / image_width, height / image_height);
+            context.set_source_pixbuf(image, 0.0, 0.0);
+            let _ = context.paint();
+        }
+        // Scaled / Automatic (fit inside bounds)
+        4 => {
+            let scale = (width / image_width).min(height / image_height);
+            let scaled_width = image_width * scale;
+            let scaled_height = image_height * scale;
+            context.translate(
+                (width - scaled_width) / 2.0,
+                (height - scaled_height) / 2.0,
+            );
+            context.scale(scale, scale);
+            context.set_source_pixbuf(image, 0.0, 0.0);
+            let _ = context.paint();
+        }
+        // Zoomed (cover bounds)
+        _ => {
+            let scale = (width / image_width).max(height / image_height);
+            let scaled_width = image_width * scale;
+            let scaled_height = image_height * scale;
+            context.translate(
+                (width - scaled_width) / 2.0,
+                (height - scaled_height) / 2.0,
+            );
+            context.scale(scale, scale);
+            context.set_source_pixbuf(image, 0.0, 0.0);
+            let _ = context.paint();
+        }
+    }
+
+    let _ = context.restore();
 }
 
 fn draw_cover_pixbuf(
@@ -875,28 +984,29 @@ fn rebuild_gallery(
         flow.remove(&child);
     }
     for path in paths.iter().take(limit) {
-        let Ok(pixbuf) = gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(&path, 256, 256, true) else {
-            continue;
-        };
         let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
         content.set_widget_name(&path.to_string_lossy());
         content.set_size_request(156, 128);
         content.set_halign(gtk::Align::Fill);
         content.set_valign(gtk::Align::Fill);
         content.style_context().add_class("wallpaper-gallery-card");
+        content.style_context().add_class("skeleton");
+        let image = Rc::new(RefCell::new(None::<gtk::gdk_pixbuf::Pixbuf>));
         let image_area = gtk::DrawingArea::new();
         image_area.set_hexpand(true);
         image_area.set_vexpand(true);
         {
-            let pixbuf = pixbuf.clone();
+            let image = image.clone();
             image_area.connect_draw(move |area, context| {
-                draw_cover_pixbuf(
-                    context,
-                    area.allocated_width() as f64,
-                    area.allocated_height() as f64,
-                    &pixbuf,
-                    12.0,
-                );
+                if let Some(pixbuf) = image.borrow().as_ref() {
+                    draw_cover_pixbuf(
+                        context,
+                        area.allocated_width() as f64,
+                        area.allocated_height() as f64,
+                        pixbuf,
+                        12.0,
+                    );
+                }
                 gtk::glib::Propagation::Proceed
             });
         }
@@ -906,6 +1016,18 @@ fn rebuild_gallery(
             .map(|child| child.index())
             .unwrap_or(-1);
         flow.insert(&content, position);
+        let card = content.clone();
+        crate::widgets::load_image(path, 256, 256, move |pixbuf| {
+            card.style_context().remove_class("skeleton");
+            if pixbuf.is_some() {
+                *image.borrow_mut() = pixbuf;
+                card.queue_draw();
+            } else if let Some(child) = card.parent() {
+                // Unreadable files are dropped from the gallery.
+                child.set_no_show_all(true);
+                child.hide();
+            }
+        });
     }
     if let Some(more_button) = more_button.filter(|_| more_child.is_none()) {
         flow.insert(more_button, -1);

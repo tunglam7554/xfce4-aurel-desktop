@@ -2,6 +2,7 @@
 #include <gtk/gtk.h>
 #include <libxfce4panel/libxfce4panel.h>
 #include <libxfce4ui/libxfce4ui.h>
+#include "core/log.h"
 #include <xfconf/xfconf.h>
 #ifdef HAVE_KEYBINDER
 #include <keybinder.h>
@@ -11,6 +12,7 @@
 #include "core/manager.h"
 #include "services/services.h"
 #include "ui/popup.h"
+#include "ui/controls.h"
 
 #define REOPEN_GUARD_US (250 * 1000)   /* see toggle_popup() */
 #define NM_NAME  "org.freedesktop.NetworkManager"
@@ -22,7 +24,11 @@
 #define UPOWER_NAME "org.freedesktop.UPower"
 #define UPOWER_PATH "/org/freedesktop/UPower/devices/DisplayDevice"
 #define UPOWER_DEVICE "org.freedesktop.UPower.Device"
-#define ICON_SPACING 0
+#define ICON_SPACING 6          /* gap between icons inside the cluster */
+#define PILL_PAD_X   9          /* left/right padding of the capsule */
+#define PILL_PAD_Y   4          /* top/bottom padding of the capsule */
+#define PILL_ALPHA   0.80       /* capsule opacity while popup is open */
+#define PILL_IDLE_ALPHA 0.15    /* fainter capsule while popup is closed */
 
 typedef enum {
   STATUS_WIFI,
@@ -50,6 +56,8 @@ typedef struct _Ctl {
   gboolean         disposed;
   XfcePanelPlugin *plugin;
   GtkWidget       *button;
+  GtkWidget       *pill;          /* icon cluster; capsule when active */
+  GtkCssProvider  *pill_css;
   GtkWidget       *wifi_image;
   GtkWidget       *bluetooth_image;
   GtkWidget       *sound_image;
@@ -265,7 +273,8 @@ run_brightness_key (Ctl *c, gint direction)
       !read_brightness (c, &current))
     return;
   step = MAX (1, (c->max_brightness + 19) / 20);
-  next = CLAMP (current + direction * step, 0, c->max_brightness);
+  next = CLAMP (current + direction * step,
+                cc_brightness_min_level (c->max_brightness), c->max_brightness);
   g_snprintf (value, sizeof value, "%d", next);
   if (!g_spawn_async (NULL, argv, NULL, G_SPAWN_SEARCH_PATH |
                       G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
@@ -503,59 +512,15 @@ set_wifi_status (Ctl       *c,
 }
 
 static void
-update_panel_width (Ctl *c,
-                    gint panel_size,
-                    gint panel_thickness)
+update_panel_width (Ctl *c)
 {
-  gboolean visible[] = {
-    icon_is_visible (c, 0, c->wifi_status_known),
-    icon_is_visible (c, 1, c->bluetooth_status_known),
-    icon_is_visible (c, 2, c->sound_status_known),
-    icon_is_visible (c, 3, c->battery_status_known)
-  };
-  gint item_count = visible[0] + visible[1] + visible[2] + visible[3];
-  gboolean show_percent = visible[3] && c->show_battery_percent;
   gint icon_size = xfce_panel_plugin_get_icon_size (c->plugin);
-  gint label_width = 0;
-  gint label_height = 0;
-  gint trailing_space = 0;
-  gint content_width;
-  gint item_width;
-  gint group_x;
-  gint width;
 
-  if (show_percent)
-    {
-      gint min_width = 0, natural_width = 0;
-      GtkRequisition natural_size;
-      gtk_widget_get_preferred_width (c->battery_percent_label,
-                                      &min_width, &natural_width);
-      gtk_widget_get_preferred_size (c->battery_percent_label, NULL,
-                                     &natural_size);
-      label_height = natural_size.height;
-      label_width = natural_width;
-      trailing_space = 8;
-    }
-  content_width = icon_size + label_width;
-  item_width = MAX (panel_size, content_width) + trailing_space;
   gtk_image_set_pixel_size (GTK_IMAGE (c->battery_image), icon_size);
-  gtk_widget_set_size_request (c->battery_image, icon_size, icon_size);
-  gtk_widget_set_size_request (c->battery_item, item_width, panel_size);
-  group_x = MAX ((MAX (panel_size, content_width) - content_width) / 2, 0);
-  gtk_fixed_move (GTK_FIXED (c->battery_item), c->battery_percent_label,
-                  group_x, MAX ((panel_size - label_height) / 2, 0));
-  gtk_fixed_move (GTK_FIXED (c->battery_item), c->battery_image,
-                  show_percent ? group_x + label_width : group_x,
-                  (panel_size - icon_size) / 2 - 1);
-
-  width = panel_size * item_count + ICON_SPACING * MAX (item_count - 1, 0);
-  if (visible[3])
-    width += item_width - panel_size;
-  width = MAX (width, panel_size);
-
-  gtk_widget_set_size_request (GTK_WIDGET (c->plugin), width,
-                               panel_thickness);
-  gtk_widget_set_size_request (c->button, width, panel_thickness);
+  /* natural size: the panel follows the width of the icon cluster */
+  gtk_widget_set_size_request (GTK_WIDGET (c->plugin), -1, -1);
+  gtk_widget_set_size_request (c->button, -1, -1);
+  gtk_widget_queue_resize (c->button);
 }
 
 static void
@@ -568,20 +533,15 @@ update_status_visibility (Ctl *c)
     icon_is_visible (c, 3, c->battery_status_known)
   };
   guint item_count = visible[0] + visible[1] + visible[2] + visible[3];
-  gint panel_size = xfce_panel_plugin_get_size (c->plugin);
 
-  gtk_widget_set_visible (gtk_widget_get_parent (c->wifi_image),
-                          visible[0]);
-  gtk_widget_set_visible (gtk_widget_get_parent (c->bluetooth_image),
-                          visible[1]);
-  gtk_widget_set_visible (gtk_widget_get_parent (c->sound_image),
-                          visible[2]);
+  gtk_widget_set_visible (c->wifi_image, visible[0]);
+  gtk_widget_set_visible (c->bluetooth_image, visible[1]);
+  gtk_widget_set_visible (c->sound_image, visible[2]);
   gtk_widget_set_visible (c->battery_item, visible[3]);
   gtk_widget_set_visible (c->battery_percent_label,
                           visible[3] && c->show_battery_percent);
-  gtk_widget_set_visible (gtk_widget_get_parent (c->gear_image),
-                          item_count == 0);
-  update_panel_width (c, panel_size, panel_size);
+  gtk_widget_set_visible (c->gear_image, item_count == 0);
+  update_panel_width (c);
 }
 
 static void
@@ -1462,12 +1422,49 @@ place_popup (Ctl *c)
   gtk_window_move (GTK_WINDOW (win), x, y);
 }
 
+/* Capsule = the icons' own colour at PILL_ALPHA. The icons then switch to
+ * black or white, whichever contrasts, so they stay readable on it. */
+static void
+set_panel_active (Ctl *c, gboolean active)
+{
+  GtkStyleContext *button = gtk_widget_get_style_context (c->button);
+
+  /* drop the capsule first, so the colour read below is the normal one */
+  gtk_style_context_remove_class (button, "cc-open");
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (c->button), FALSE);
+
+  if (!active)
+    return;
+
+  GtkStyleContext *icon = gtk_widget_get_style_context (c->wifi_image);
+  GdkRGBA fg;
+  gtk_style_context_get_color (icon, gtk_style_context_get_state (icon), &fg);
+
+  gdouble luma = 0.299 * fg.red + 0.587 * fg.green + 0.114 * fg.blue;
+  const gchar *on_pill = luma > 0.55 ? "#1e1e1e" : "#ffffff";
+  gchar alpha[G_ASCII_DTOSTR_BUF_SIZE];   /* CSS needs '.', not ',' */
+  g_ascii_formatd (alpha, sizeof alpha, "%.2f", PILL_ALPHA);
+
+  gchar *css = g_strdup_printf (
+    "button.cc-panel.cc-open .cc-pill { background-color: rgba(%d,%d,%d,%s); }"
+    "button.cc-panel.cc-open .cc-pill image,"
+    "button.cc-panel.cc-open .cc-pill label {"
+    "  color: %s; -gtk-icon-shadow: none; text-shadow: none; }",
+    (int) (fg.red * 255 + 0.5), (int) (fg.green * 255 + 0.5),
+    (int) (fg.blue * 255 + 0.5), alpha, on_pill);
+  gtk_css_provider_load_from_data (c->pill_css, css, -1, NULL);
+  g_free (css);
+
+  gtk_style_context_add_class (button, "cc-open");
+  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (c->button), TRUE);
+}
+
 static void
 on_popup_hide (GtkWidget *w, gpointer data)
 {
   Ctl *c = data;
   c->hidden_at = g_get_monotonic_time ();
-  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (c->button), FALSE);
+  set_panel_active (c, FALSE);
 }
 
 static void
@@ -1499,7 +1496,7 @@ toggle_popup (Ctl *c)
       g_signal_connect (win, "hide", G_CALLBACK (on_popup_hide), c);
     }
 
-  gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (c->button), TRUE);
+  set_panel_active (c, TRUE);
   place_popup (c);
   gtk_widget_show (win);
   place_popup (c);   /* some WMs ignore the move before the first map */
@@ -1725,31 +1722,49 @@ popup_settings_requested (gpointer data)
     }
 }
 
+/* Shape and idle tint of the cluster; set_panel_active() adds the rest. */
 static void
-set_square_item_size (GtkWidget *image,
-                      gint       panel_size,
-                      gint       icon_size)
+setup_pill_css (Ctl *c)
 {
-  GtkWidget *item = gtk_widget_get_parent (image);
+  GtkCssProvider *shape = gtk_css_provider_new ();
+  gchar idle[G_ASCII_DTOSTR_BUF_SIZE];
+  g_ascii_formatd (idle, sizeof idle, "%.2f", PILL_IDLE_ALPHA);
+  gchar *css = g_strdup_printf (
+    ".cc-pill { padding: %dpx %dpx; border-radius: 999px;"
+    "  background-color: alpha(currentColor, %s); }"
+    /* the capsule replaces the theme's square "checked" background */
+    "button.cc-panel.cc-open { background: none; border-color: transparent;"
+    "  box-shadow: none; }", PILL_PAD_Y, PILL_PAD_X, idle);
+  GdkScreen *screen = gdk_screen_get_default ();
 
-  gtk_image_set_pixel_size (GTK_IMAGE (image), icon_size);
-  gtk_widget_set_size_request (image, icon_size, icon_size);
-  gtk_widget_set_size_request (item, panel_size, panel_size);
-  gtk_fixed_move (GTK_FIXED (item), image,
-                  (panel_size - icon_size) / 2,
-                  (panel_size - icon_size) / 2 - 1);
+  gtk_css_provider_load_from_data (shape, css, -1, NULL);
+  gtk_style_context_add_provider_for_screen (screen, GTK_STYLE_PROVIDER (shape),
+      GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+  c->pill_css = gtk_css_provider_new ();
+  gtk_style_context_add_provider_for_screen (screen,
+      GTK_STYLE_PROVIDER (c->pill_css),
+      GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 2);
+  g_object_unref (shape);   /* the screen keeps its own reference */
+  g_free (css);
+}
+
+static void
+set_icon_sizes (Ctl *c)
+{
+  gint icon = xfce_panel_plugin_get_icon_size (c->plugin);
+
+  gtk_image_set_pixel_size (GTK_IMAGE (c->wifi_image), icon);
+  gtk_image_set_pixel_size (GTK_IMAGE (c->bluetooth_image), icon);
+  gtk_image_set_pixel_size (GTK_IMAGE (c->sound_image), icon);
+  gtk_image_set_pixel_size (GTK_IMAGE (c->gear_image), icon);
 }
 
 static gboolean
 on_size_changed (XfcePanelPlugin *plugin, gint size, gpointer data)
 {
   Ctl *c = data;
-  gint icon = xfce_panel_plugin_get_icon_size (plugin);
-  set_square_item_size (c->wifi_image, size, icon);
-  set_square_item_size (c->bluetooth_image, size, icon);
-  set_square_item_size (c->sound_image, size, icon);
-  set_square_item_size (c->gear_image, size, icon);
-  update_panel_width (c, size, size);
+  set_icon_sizes (c);
+  update_panel_width (c);
   return TRUE;
 }
 
@@ -1794,6 +1809,10 @@ on_free_data (XfcePanelPlugin *plugin, gpointer data)
       g_signal_handlers_disconnect_by_data (win, c);
       cc_popup_free (c->popup);   /* tiles unhook from services first */
     }
+  if (c->pill_css)
+    gtk_style_context_remove_provider_for_screen (gdk_screen_get_default (),
+        GTK_STYLE_PROVIDER (c->pill_css));
+  g_clear_object (&c->pill_css);
   if (c->settings_dialog)
     gtk_widget_destroy (c->settings_dialog);
   g_clear_object (&c->settings);
@@ -1805,12 +1824,9 @@ static void
 construct (XfcePanelPlugin *plugin)
 {
   Ctl *c = g_new0 (Ctl, 1);
-  GtkWidget *icons;
-  GtkWidget *items[] = { NULL, NULL, NULL, NULL, NULL };
-  GtkWidget *images[] = { NULL, NULL, NULL, NULL, NULL };
-  gint icon_size;
 
   c->refs = 1;
+  cc_log_init ();
   c->plugin = plugin;
   c->cancel = g_cancellable_new ();
   if (xfconf_init (NULL))
@@ -1844,9 +1860,12 @@ construct (XfcePanelPlugin *plugin)
   c->button = xfce_panel_create_toggle_button ();
   gtk_widget_set_tooltip_text (c->button, "Control Center");
 
-  icons = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, ICON_SPACING);
-  gtk_widget_set_halign (icons, GTK_ALIGN_CENTER);
-  gtk_widget_set_valign (icons, GTK_ALIGN_CENTER);
+  c->pill = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, ICON_SPACING);
+  gtk_widget_set_halign (c->pill, GTK_ALIGN_CENTER);
+  gtk_widget_set_valign (c->pill, GTK_ALIGN_CENTER);
+  gtk_style_context_add_class (gtk_widget_get_style_context (c->pill), "cc-pill");
+  gtk_style_context_add_class (gtk_widget_get_style_context (c->button), "cc-panel");
+  setup_pill_css (c);
   c->wifi_image = gtk_image_new_from_icon_name ("network-wireless-symbolic",
                                                  GTK_ICON_SIZE_BUTTON);
   c->bluetooth_image = gtk_image_new_from_icon_name ("bluetooth-symbolic",
@@ -1858,47 +1877,28 @@ construct (XfcePanelPlugin *plugin)
   c->gear_image = gtk_image_new_from_icon_name ("emblem-system-symbolic",
                                                  GTK_ICON_SIZE_BUTTON);
   gtk_widget_set_tooltip_text (c->gear_image, "Status unavailable");
-  items[0] = gtk_fixed_new ();
-  items[1] = gtk_fixed_new ();
-  items[2] = gtk_fixed_new ();
-  c->battery_item = gtk_fixed_new ();
+  c->battery_item = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 3);
   c->battery_percent_label = gtk_label_new ("");
-  gtk_label_set_width_chars (GTK_LABEL (c->battery_percent_label), 4);
-  gtk_label_set_max_width_chars (GTK_LABEL (c->battery_percent_label), 4);
-  gtk_widget_set_valign (c->battery_percent_label, GTK_ALIGN_CENTER);
-  gtk_fixed_put (GTK_FIXED (c->battery_item), c->battery_image, 0, 0);
-  gtk_fixed_put (GTK_FIXED (c->battery_item), c->battery_percent_label, 0, 0);
-  items[3] = c->battery_item;
-  items[4] = gtk_fixed_new ();
+  gtk_box_pack_start (GTK_BOX (c->battery_item), c->battery_image,
+                      FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (c->battery_item), c->battery_percent_label,
+                      FALSE, FALSE, 0);
   gtk_widget_set_tooltip_text (c->battery_image, "Battery status");
   gtk_widget_set_tooltip_text (c->wifi_image, "Wi-Fi status");
   gtk_widget_set_tooltip_text (c->bluetooth_image, "Bluetooth status");
   gtk_widget_set_tooltip_text (c->sound_image, "Audio status");
-  images[0] = c->wifi_image;
-  images[1] = c->bluetooth_image;
-  images[2] = c->sound_image;
-  images[3] = c->battery_image;
-  images[4] = c->gear_image;
-  gtk_box_set_homogeneous (GTK_BOX (icons), FALSE);
-  for (guint i = 0; i < G_N_ELEMENTS (images); i++)
-    {
-      if (i != 3)
-        gtk_fixed_put (GTK_FIXED (items[i]), images[i], 0, 0);
-      gtk_box_pack_start (GTK_BOX (icons), items[i], FALSE, FALSE, 0);
-    }
-  gtk_container_add (GTK_CONTAINER (c->button), icons);
+  GtkWidget *cluster[] = { c->wifi_image, c->bluetooth_image, c->sound_image,
+                           c->battery_item, c->gear_image };
+  for (guint i = 0; i < G_N_ELEMENTS (cluster); i++)
+    gtk_box_pack_start (GTK_BOX (c->pill), cluster[i], FALSE, FALSE, 0);
+  gtk_container_add (GTK_CONTAINER (c->button), c->pill);
   gtk_container_add (GTK_CONTAINER (plugin), c->button);
   xfce_panel_plugin_add_action_widget (plugin, c->button);
   xfce_panel_plugin_set_small (plugin, FALSE);
   xfce_panel_plugin_menu_show_configure (plugin);
 
-  icon_size = xfce_panel_plugin_get_icon_size (plugin);
-  gint panel_size = xfce_panel_plugin_get_size (plugin);
-  set_square_item_size (c->wifi_image, panel_size, icon_size);
-  set_square_item_size (c->bluetooth_image, panel_size, icon_size);
-  set_square_item_size (c->sound_image, panel_size, icon_size);
-  set_square_item_size (c->gear_image, panel_size, icon_size);
-  update_panel_width (c, panel_size, panel_size);
+  set_icon_sizes (c);
+  update_panel_width (c);
 
   g_signal_connect (c->button, "button-press-event", G_CALLBACK (on_button_press), c);
   g_signal_connect (c->button, "activate", G_CALLBACK (on_button_activate), c);

@@ -211,6 +211,7 @@ dunst_set_done (gboolean ok, const GError *error, gpointer data)
     {
       gchar *msg = cc_dbus_error_message (error);
       cc_service_set_error (s, msg);
+      g_warning ("Do Not Disturb change failed: %s", msg);
       g_free (msg);
     }
 }
@@ -228,7 +229,10 @@ dnd_toggle (CcService *s)
       /* xfconf has no async API; this is a single tiny local call. The state
        * is then confirmed by xfconf's property-changed signal. */
       if (!xfconf_channel_set_bool (p->chan, XFCE_PROP, !s->enabled))
-        cc_service_set_error (s, "Could not write the xfce4-notifyd setting");
+        {
+          cc_service_set_error (s, "Could not write the xfce4-notifyd setting");
+          g_warning ("Do Not Disturb change failed: could not write the xfce4-notifyd setting");
+        }
     }
   else if (p->backend == BE_DUNST && p->conn)
     {

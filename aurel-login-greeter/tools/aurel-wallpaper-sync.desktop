@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Aurel login wallpaper sync
+Exec=/usr/local/bin/aurel-wallpaper-sync
+OnlyShowIn=XFCE;
+NoDisplay=true

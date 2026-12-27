@@ -1,0 +1,40 @@
+#!/bin/bash
+# Copies the current user's GTK theme, icon theme and cursor theme into the
+# LightDM greeter configuration. Run as the desktop user: it asks for root itself.
+CONF=/etc/lightdm/lightdm-gtk-greeter.conf
+ok() { [[ $1 =~ ^[A-Za-z0-9._+\ -]+$ ]]; }
+
+if [ "$1" = "--apply" ]; then
+    [ "$(id -u)" = 0 ] || exit 1
+    shift
+    mkdir -p "$(dirname "$CONF")"; [ -f "$CONF" ] || echo "[greeter]" > "$CONF"
+    grep -q '^\[greeter\]' "$CONF" || sed -i '1i [greeter]' "$CONF"
+    for kv in "theme-name=$1" "icon-theme-name=$2" "cursor-theme-name=$3"; do
+        k=${kv%%=*}; v=${kv#*=}
+        [ -n "$v" ] && ok "$v" || continue
+        if grep -qE "^#?\s*$k\s*=" "$CONF"; then
+            sed -i -E "0,/^#?\s*$k\s*=.*/s//$k=$v/" "$CONF"
+        else
+            sed -i "/^\[greeter\]/a $k=$v" "$CONF"
+        fi
+    done
+    exit 0
+fi
+
+get() {  # key xfconf-property settings.ini-key
+    local v=""
+    command -v xfconf-query >/dev/null && v=$(xfconf-query -c xsettings -p "$2" 2>/dev/null)
+    [ -z "$v" ] && v=$(sed -nE "s/^$3\s*=\s*//p" "$HOME/.config/gtk-3.0/settings.ini" 2>/dev/null | head -1)
+    echo "$v"
+}
+THEME=$(get t /Net/ThemeName gtk-theme-name)
+ICONS=$(get i /Net/IconThemeName gtk-icon-theme-name)
+CURSOR=$(get c /Gtk/CursorThemeName gtk-cursor-theme-name)
+
+for t in "$THEME:themes" "$ICONS:icons" "$CURSOR:icons"; do
+    n=${t%%:*}; d=${t##*:}
+    [ -n "$n" ] && [ ! -d "/usr/share/$d/$n" ] && \
+        echo "Warning: '$n' is not in /usr/share/$d - the greeter (user lightdm) cannot read ~/.$d. Copy it with: sudo cp -r ~/.$d/$n /usr/share/$d/" >&2
+done
+if [ "$(id -u)" = 0 ]; then exec "$0" --apply "$THEME" "$ICONS" "$CURSOR"; fi
+exec pkexec "$(readlink -f "$0")" --apply "$THEME" "$ICONS" "$CURSOR"

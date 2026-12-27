@@ -14,7 +14,9 @@ typedef struct {
     int week_starts_sunday;
     int show_week_numbers;
     int show_panel_icon;
+    int show_badge_icon;
     int panel_preset; /* 0..3 */
+    int panel_layout; /* 0 one line, 1 time over date, 2 date over time */
 } AppletSettings;
 
 typedef struct {

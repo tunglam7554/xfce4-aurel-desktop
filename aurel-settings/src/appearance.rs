@@ -34,6 +34,9 @@ pub fn build(body: &gtk::Box, page_header: crate::widgets::PageHeader) {
     let content_stack = gtk::Stack::new();
     content_stack.set_transition_type(gtk::StackTransitionType::SlideLeftRight);
     content_stack.set_transition_duration(180);
+    // Each view takes only its own height, so a long theme grid does not
+    // leave the main view with empty space to scroll through.
+    content_stack.set_vhomogeneous(false);
 
     let main_page = gtk::Box::new(gtk::Orientation::Vertical, 6);
     let icon_theme_page = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -46,9 +49,8 @@ pub fn build(body: &gtk::Box, page_header: crate::widgets::PageHeader) {
     section_heading(&main_page, "Style");
     let current_mode = appearance_config::current_mode();
     let wallpaper = appearance_config::current_wallpaper();
-    let wallpaper_preview = wallpaper
-        .as_ref()
-        .and_then(|path| gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(path, 208, 117, true).ok());
+    // Decoding a large wallpaper is slow, so it is loaded in the background.
+    let wallpaper_preview = wallpaper.as_ref().map(|_| Wallpaper::default());
     let effective_mode = match current_mode {
         AppearanceMode::System
             if appearance_config::current_gtk_theme()
@@ -86,6 +88,9 @@ pub fn build(body: &gtk::Box, page_header: crate::widgets::PageHeader) {
     previews.pack_start(&dark_choice, true, true, 0);
     mode_frame.add(&previews);
     main_page.pack_start(&mode_frame, false, false, 0);
+    if let (Some(path), Some(image)) = (&wallpaper, &wallpaper_preview) {
+        load_wallpaper(path, image.clone());
+    }
     match effective_mode {
         AppearanceMode::Dark => dark_choice.set_active(true),
         AppearanceMode::Light | AppearanceMode::System => light_choice.set_active(true),
@@ -442,19 +447,6 @@ fn build_theme_section(
         main_status.show();
     }
 
-    let stack = page_stack.clone();
-    let header = page_header.clone();
-    let subpage = kind.subpage_title().to_owned();
-    let stack_name = kind.stack_name().to_owned();
-    view_more_card.connect_clicked(move |_| {
-        let back_stack = stack.clone();
-        header.show_subpage(
-            &subpage,
-            Rc::new(move || back_stack.set_visible_child_name("main")),
-        );
-        stack.set_visible_child_name(&stack_name);
-    });
-
     let grid = gtk::FlowBox::new();
     grid.set_selection_mode(gtk::SelectionMode::None);
     grid.set_homogeneous(true);
@@ -470,16 +462,9 @@ fn build_theme_section(
         grid_status.show();
     }
 
-    let mut grid_cards = Vec::new();
-    for theme in themes.iter() {
-        let selected = active_id.borrow().as_deref() == Some(theme.id.as_str());
-        let card = theme_card(&theme.name, Some(&theme.id), selected, kind);
-        grid.add(&card.button);
-        grid_cards.push(card);
-    }
     theme_page.pack_start(&grid, false, false, 0);
 
-    let grid_cards = Rc::new(grid_cards);
+    let grid_cards = Rc::new(RefCell::new(Vec::new()));
     refresh_recent_cards(&featured_cards, &themes, &recent_ids, &active_id, kind);
     let selection = ThemeSelection {
         themes: themes.clone(),
@@ -503,16 +488,60 @@ fn build_theme_section(
             select_appearance_theme(theme, &selection);
         });
     }
-    for card in grid_cards.iter() {
-        let selection = selection.clone();
-        let Some(id) = card.theme_id.borrow().clone() else { continue };
+
+    // The full grid can hold many themes, so it is only built when first opened.
+    let stack = page_stack.clone();
+    let header = page_header.clone();
+    let subpage = kind.subpage_title().to_owned();
+    let stack_name = kind.stack_name().to_owned();
+    view_more_card.connect_clicked(move |_| {
+        if selection.grid_cards.borrow().is_empty() {
+            build_theme_grid(&grid, &selection);
+        }
+        let scroll = stack
+            .ancestor(gtk::ScrolledWindow::static_type())
+            .and_then(|widget| widget.downcast::<gtk::ScrolledWindow>().ok())
+            .map(|scrolled| scrolled.vadjustment());
+        let main_position = scroll.as_ref().map_or(0.0, |scroll| scroll.value());
+        let back_stack = stack.clone();
+        let back_scroll = scroll.clone();
+        header.show_subpage(
+            &subpage,
+            Rc::new(move || {
+                back_stack.set_visible_child_name("main");
+                // Restore the position once the main view has its height again.
+                if let Some(scroll) = back_scroll.clone() {
+                    gtk::glib::timeout_add_local_once(
+                        std::time::Duration::from_millis(220),
+                        move || scroll.set_value(main_position),
+                    );
+                }
+            }),
+        );
+        stack.set_visible_child_name(&stack_name);
+        // A newly opened list starts at the top.
+        if let Some(scroll) = scroll {
+            scroll.set_value(scroll.lower());
+        }
+    });
+}
+
+fn build_theme_grid(grid: &gtk::FlowBox, selection: &ThemeSelection) {
+    for theme in selection.themes.iter() {
+        let selected = selection.active_id.borrow().as_deref() == Some(theme.id.as_str());
+        let card = theme_card(&theme.name, Some(&theme.id), selected, selection.kind);
+        let id = theme.id.clone();
+        let on_click = selection.clone();
         card.button.connect_clicked(move |_| {
-            let Some(theme) = selection.themes.iter().find(|theme| theme.id == id) else {
+            let Some(theme) = on_click.themes.iter().find(|theme| theme.id == id) else {
                 return;
             };
-            select_appearance_theme(theme, &selection);
+            select_appearance_theme(theme, &on_click);
         });
+        grid.add(&card.button);
+        selection.grid_cards.borrow_mut().push(card);
     }
+    grid.show_all();
 }
 
 #[derive(Clone)]
@@ -526,7 +555,7 @@ struct ThemeCard {
 #[derive(Clone)]
 struct ThemeSelection {
     themes: Rc<Vec<Theme>>,
-    grid_cards: Rc<Vec<ThemeCard>>,
+    grid_cards: Rc<RefCell<Vec<ThemeCard>>>,
     featured_cards: Rc<Vec<ThemeCard>>,
     active_id: Rc<RefCell<Option<String>>>,
     recent_ids: Rc<RefCell<Vec<String>>>,
@@ -543,7 +572,7 @@ fn select_appearance_theme(theme: &Theme, selection: &ThemeSelection) {
         Ok(()) => {
             *selection.active_id.borrow_mut() = Some(theme.id.clone());
             remember_theme(&theme.id, &selection.recent_ids, selection.kind);
-            for card in selection.grid_cards.iter() {
+            for card in selection.grid_cards.borrow().iter() {
                 set_card_selected(
                     card,
                     card.theme_id.borrow().as_deref() == Some(theme.id.as_str()),
@@ -701,6 +730,7 @@ fn theme_card(
     preview.set_halign(gtk::Align::Center);
     preview.set_valign(gtk::Align::Center);
     preview.set_vexpand(false);
+    preview.set_size_request(-1, 40);
     populate_theme_preview(&preview, theme_id, kind);
     content.pack_start(&preview, false, false, 0);
 
@@ -741,10 +771,24 @@ fn populate_theme_preview(
     theme_id: Option<&str>,
     kind: AppearanceThemeKind,
 ) {
-    match kind {
-        AppearanceThemeKind::Icon => populate_icon_preview(preview, theme_id),
-        AppearanceThemeKind::Cursor => populate_cursor_preview(preview, theme_id),
+    let preview = preview.clone();
+    let theme_id = theme_id.map(str::to_owned);
+    for child in preview.children() {
+        preview.remove(&child);
     }
+    let placeholders = match kind {
+        AppearanceThemeKind::Icon => 3,
+        AppearanceThemeKind::Cursor => 2,
+    };
+    for _ in 0..placeholders {
+        preview.pack_start(&crate::widgets::skeleton(36, 36), false, false, 0);
+    }
+    preview.show_all();
+    // Loading theme images is slow; do it one card at a time when GTK is idle.
+    gtk::glib::idle_add_local_once(move || match kind {
+        AppearanceThemeKind::Icon => populate_icon_preview(&preview, theme_id.as_deref()),
+        AppearanceThemeKind::Cursor => populate_cursor_preview(&preview, theme_id.as_deref()),
+    });
 }
 
 fn populate_icon_preview(preview: &gtk::Box, theme_id: Option<&str>) {
@@ -757,17 +801,32 @@ fn populate_icon_preview(preview: &gtk::Box, theme_id: Option<&str>) {
         &["text-x-generic", "document-open", "text-x-generic-symbolic"],
         &["preferences-system", "preferences-other", "settings"],
     ];
-    let theme = theme_id.map(icon_theme_for);
+    // The theme is only opened if some icon is missing from the cache.
+    let index = theme_id.and_then(icon_theme_index);
+    let mut theme = None;
     let mut added = 0;
     for names in icon_names {
-        let image = if let Some(theme) = theme.as_ref() {
-            names.iter().find_map(|name| {
-                theme
-                    .load_icon(name, 36, gtk::IconLookupFlags::FORCE_SIZE)
-                    .ok()
-                    .flatten()
-                    .map(|pixbuf| gtk::Image::from_pixbuf(Some(&pixbuf)))
-            })
+        let image = if let Some(theme_id) = theme_id {
+            let entry = index
+                .as_deref()
+                .and_then(|index| crate::cache::entry(index, names[0]));
+            entry
+                .as_deref()
+                .and_then(crate::cache::load)
+                .or_else(|| {
+                    let theme = theme.get_or_insert_with(|| icon_theme_for(theme_id));
+                    let pixbuf = names.iter().find_map(|name| {
+                        theme
+                            .load_icon(name, 36, gtk::IconLookupFlags::FORCE_SIZE)
+                            .ok()
+                            .flatten()
+                    })?;
+                    if let Some(entry) = entry.as_deref() {
+                        crate::cache::store(entry, &pixbuf);
+                    }
+                    Some(pixbuf)
+                })
+                .map(|pixbuf| gtk::Image::from_pixbuf(Some(&pixbuf)))
         } else {
             names
                 .first()
@@ -866,6 +925,16 @@ fn cursor_theme_pixbuf(theme_name: &str, cursor_name: &str, size: i32) -> Option
     pixbuf
 }
 
+fn icon_theme_index(theme_id: &str) -> Option<PathBuf> {
+    let mut search = vec![gtk::glib::home_dir().join(".icons")];
+    search.push(gtk::glib::user_data_dir().join("icons"));
+    search.extend(gtk::glib::system_data_dirs().into_iter().map(|dir| dir.join("icons")));
+    search
+        .into_iter()
+        .map(|dir| dir.join(theme_id).join("index.theme"))
+        .find(|index| index.is_file())
+}
+
 fn icon_theme_for(theme_id: &str) -> gtk::IconTheme {
     let theme = gtk::IconTheme::new();
     if let Some(screen) = gtk::gdk::Screen::default() {
@@ -878,7 +947,7 @@ fn icon_theme_for(theme_id: &str) -> gtk::IconTheme {
 fn style_choice(
     button: gtk::RadioButton,
     label: &str,
-    wallpaper: Option<&gtk::gdk_pixbuf::Pixbuf>,
+    wallpaper: Option<&Wallpaper>,
     dark: bool,
 ) -> gtk::RadioButton {
     button.set_mode(false);
@@ -894,15 +963,31 @@ fn style_choice(
     if let Some(image) = wallpaper {
         let image_area = gtk::DrawingArea::new();
         image_area.set_size_request(208, 117);
-        let image = image.clone();
+        image_area.style_context().add_class("skeleton");
+        image.areas.borrow_mut().push(image_area.clone());
+        let image = image.image.clone();
         image_area.connect_draw(move |area, context| {
             let width = area.allocated_width() as f64;
             let height = area.allocated_height() as f64;
             let radius = 10.0;
+            let Some(image) = image.borrow().clone() else {
+                gtk::render_background(&area.style_context(), context, 0.0, 0.0, width, height);
+                return gtk::glib::Propagation::Proceed;
+            };
+            let image_width = image.width() as f64;
+            let image_height = image.height() as f64;
+            if width <= 0.0 || height <= 0.0 || image_width <= 0.0 || image_height <= 0.0 {
+                return gtk::glib::Propagation::Proceed;
+            }
+            let scale = (width / image_width).max(height / image_height);
+            let offset_x = (width - image_width * scale) / 2.0;
+            let offset_y = (height - image_height * scale) / 2.0;
 
             let _ = context.save();
             rounded_rectangle(context, width, height, radius);
             context.clip();
+            context.translate(offset_x, offset_y);
+            context.scale(scale, scale);
             context.set_source_pixbuf(&image, 0.0, 0.0);
             let _ = context.paint();
             let _ = context.restore();
@@ -966,10 +1051,28 @@ fn style_choice(
 
     let caption = gtk::Label::new(Some(label));
     caption.set_xalign(0.5);
+    caption.set_halign(gtk::Align::Center);
     caption.style_context().add_class("appearance-style-caption");
     content.pack_start(&caption, false, false, 0);
     button.add(&content);
     button
+}
+
+#[derive(Clone, Default)]
+struct Wallpaper {
+    image: Rc<RefCell<Option<gtk::gdk_pixbuf::Pixbuf>>>,
+    /// Preview areas showing a skeleton until the image arrives.
+    areas: Rc<RefCell<Vec<gtk::DrawingArea>>>,
+}
+
+fn load_wallpaper(path: &std::path::Path, wallpaper: Wallpaper) {
+    crate::widgets::load_image(path, 208, 117, move |pixbuf| {
+        *wallpaper.image.borrow_mut() = pixbuf;
+        for area in wallpaper.areas.borrow().iter() {
+            area.style_context().remove_class("skeleton");
+            area.queue_draw();
+        }
+    });
 }
 
 fn rounded_rectangle(context: &gtk::cairo::Context, width: f64, height: f64, radius: f64) {

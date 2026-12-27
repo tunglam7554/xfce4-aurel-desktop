@@ -293,7 +293,8 @@ action_done (GObject *src, GAsyncResult *res, gpointer data)
       if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
         {
           gchar *message = cc_dbus_error_message (error);
-          cc_service_set_error (s, message); g_free (message);
+          cc_service_set_error (s, message);
+          g_warning ("VPN toggle failed: %s", message); g_free (message);
         }
       g_error_free (error);
     }

@@ -2,7 +2,7 @@
 Type=X-XFCE-PanelPlugin
 Name=Start Menu
 Comment=Modern application launcher
-Icon=start-here
+Icon=aurel-startmenu-symbolic
 X-XFCE-Module=startmenu
 X-XFCE-Internal=false
 X-XFCE-API=2.0

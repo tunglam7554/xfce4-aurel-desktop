@@ -38,9 +38,17 @@ cc_dbus_set_property (GDBusConnection *conn, const gchar *name,
 gchar *
 cc_dbus_error_message (const GError *error)
 {
-  gchar *msg = g_strdup (error ? error->message : "Unknown error");
-  GError tmp = { error ? error->domain : 0, error ? error->code : 0, msg };
-  if (error && g_dbus_error_is_remote_error (&tmp))
-    g_dbus_error_strip_remote_error (&tmp);
+  GError *copy;
+  gchar *msg;
+
+  if (error == NULL)
+    return g_strdup ("Unknown error");
+
+  /* g_dbus_error_strip_remote_error() frees and replaces ->message, so strip
+   * a private copy and only then duplicate the resulting string. */
+  copy = g_error_copy (error);
+  g_dbus_error_strip_remote_error (copy);
+  msg = g_strdup (copy->message);
+  g_error_free (copy);
   return msg;
 }

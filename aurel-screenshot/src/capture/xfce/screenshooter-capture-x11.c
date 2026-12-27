@@ -17,6 +17,7 @@
  *  Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA 02111-1307, USA.
  */
 
+#include "../../services/countdown.h"
 #include "screenshooter-capture-x11.h"
 #include "gdk/gdk.h"
 
@@ -473,7 +474,7 @@ static GdkPixbuf
   if (delay == 0)
     g_usleep (200000);
   else
-    sleep (delay);
+    aurel_countdown_run (delay); /* Aurel: show the remaining seconds. */
 
   /* Get the screenshot's pixbuf */
   TRACE ("Get the pixbuf for the screenshot");

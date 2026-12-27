@@ -8,7 +8,7 @@ A **100% native** XFCE4 Panel 2.0 calendar, clock, and agenda plugin (`libcalend
 - **Custom Interactive Month Grid**: Highlights today and the selected date, shows optional ISO week numbers, supports Monday/Sunday week start, renders color-coded event dots under dates, and includes an inline Month/Year quick-jump view.
 - **Vietnamese Lunar Date**: Shows the selected calendar date in the Vietnamese lunar calendar below the month grid, including leap months.
 - **Day Agenda & Reminders**: Add timed or all-day events with color tags (`~/.local/share/xfce4-calendar-applet/events.tsv`), check off completed tasks, view upcoming events for the next 7 days, and receive desktop notifications (`notify-send`) for timed reminders.
-- **Do Not Disturb**: Toggle XFCE desktop notifications from the popup header; the panel tray shows a bell while any notifications remain in the list, including read ones. Open applet settings in a separate window from the panel's **Configure** menu.
+- **Do Not Disturb**: Toggle XFCE desktop notifications from the popup header; the panel tray shows a badge with the total number of notifications in the list, including read ones (invisible when empty, its space stays reserved). Open applet settings in a separate window from the panel's **Configure** menu.
 - **Live Settings**: Toggle 24h/12h clock, popup/panel seconds, ISO week numbers, panel calendar icon, Monday/Sunday week start, and panel format presets (`~/.config/xfce4-calendar-applet/settings.ini`).
 
 ## Installation

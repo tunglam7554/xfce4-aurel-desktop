@@ -36,3 +36,7 @@ executable('xfce-start-menu', 'src/cli.c',
   install: true)
 
 install_data('data/startmenu.desktop', install_dir: desktop_dir)
+
+# Bundled panel icon (symbolic, recolored by the panel theme)
+install_data('data/icons/aurel-startmenu-symbolic.svg',
+  install_dir: get_option('prefix') / get_option('datadir') / 'icons' / 'hicolor' / 'scalable' / 'apps')

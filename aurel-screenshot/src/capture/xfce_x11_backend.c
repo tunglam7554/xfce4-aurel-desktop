@@ -6,6 +6,7 @@
 
 #include <gdk/gdkx.h>
 
+#include "../services/countdown.h"
 #include "xfce/screenshooter-capture-x11.h"
 #include "xfce/screenshooter-global.h"
 
@@ -60,6 +61,13 @@ capture_after_delay (gpointer user_data)
     return G_SOURCE_REMOVE;
   }
 
+  /* Region capture counts down after the area has been selected. */
+  if (request->mode != AUREL_CAPTURE_REGION) {
+    aurel_countdown_run (request->delay_seconds);
+    if (g_task_return_error_if_cancelled (task))
+      return G_SOURCE_REMOVE;
+  }
+
   switch (request->mode) {
     case AUREL_CAPTURE_SCREEN:
       region = FULLSCREEN;
@@ -108,26 +116,14 @@ backend_capture_async (AurelCaptureBackend *backend,
 {
   GTask *task;
   AurelCaptureRequest *request_copy;
-  guint delay_seconds;
 
   task = g_task_new (backend, cancellable, callback, user_data);
   request_copy = g_new (AurelCaptureRequest, 1);
   *request_copy = *request;
   g_task_set_task_data (task, request_copy, g_free);
 
-  /* The XFCE region flow selects first and delays before the actual grab. */
-  delay_seconds = request->mode == AUREL_CAPTURE_REGION
-                    ? 0 : request->delay_seconds;
-
-  if (delay_seconds > 0)
-    g_timeout_add_seconds_full (G_PRIORITY_DEFAULT,
-                                delay_seconds,
-                                capture_after_delay,
-                                task,
-                                g_object_unref);
-  else
-    g_idle_add_full (G_PRIORITY_DEFAULT, capture_after_delay, task,
-                     g_object_unref);
+  g_idle_add_full (G_PRIORITY_DEFAULT, capture_after_delay, task,
+                   g_object_unref);
 }
 
 static AurelCaptureResult *

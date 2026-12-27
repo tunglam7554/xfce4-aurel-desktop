@@ -157,6 +157,8 @@ typedef struct {
     void *(*gtk_widget_get_style_context)(void *widget);
     void (*gtk_style_context_add_class)(void *context, const char *class_name);
     void (*gtk_style_context_remove_class)(void *context, const char *class_name);
+    int (*gtk_style_context_get_state)(void *context);
+    void (*gtk_style_context_get_color)(void *context, int state, void *rgba);
     void (*gtk_style_context_add_provider_for_screen)(void *screen, void *provider, guint priority);
     void *(*gtk_css_provider_new)(void);
     gboolean (*gtk_css_provider_load_from_data)(void *provider, const char *data, ssize_t length, void **error);

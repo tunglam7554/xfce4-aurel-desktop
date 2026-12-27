@@ -858,7 +858,6 @@ window_grid_new (WindowActivatedFunc cb, gpointer data)
       g_free (g);
       return NULL;
     }
-  wnck_screen_force_update (g->screen);
   g->cb = cb;
   g->data = data;
   g->thumb_w = 260;

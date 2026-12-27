@@ -6,10 +6,23 @@
 //!   3. point the page's `build:` in `PAGES` at `<name>::build`
 
 mod about;
+mod advanced;
 mod appearance;
+mod datetime;
+mod datetime_config;
 mod desktop;
 mod desktop_config;
+mod language;
+mod language_config;
+mod input_sources;
+mod keyboard;
+mod locale_lists;
+mod region;
+mod region_config;
+pub use language_config::run_locale_helper;
 mod placeholder;
+mod user;
+mod user_config;
 
 pub struct Page {
     pub id: &'static str,
@@ -30,13 +43,15 @@ pub const PAGES: &[Page] = &[
     Page { id: "desktop", name: "Desktop", icon: "user-home-symbolic", group: "PERSONALIZATION", description: "", build: desktop::build },
     Page { id: "panel", name: "Panel", icon: "view-grid-symbolic", group: "PERSONALIZATION", description: DESC, build: placeholder::build },
     Page { id: "display", name: "Display", icon: "video-display-symbolic", group: "HARDWARE", description: DESC, build: placeholder::build },
-    Page { id: "keyboard", name: "Keyboard", icon: "input-keyboard-symbolic", group: "HARDWARE", description: DESC, build: placeholder::build },
+    Page { id: "keyboard", name: "Keyboard", icon: "input-keyboard-symbolic", group: "HARDWARE", description: "", build: keyboard::build },
     Page { id: "mouse", name: "Mouse & Touchpad", icon: "input-mouse-symbolic", group: "HARDWARE", description: DESC, build: placeholder::build },
     Page { id: "sound", name: "Sound", icon: "audio-volume-high-symbolic", group: "HARDWARE", description: DESC, build: placeholder::build },
     Page { id: "notifications", name: "Notifications", icon: "preferences-system-notifications-symbolic", group: "SYSTEM", description: DESC, build: placeholder::build },
     Page { id: "power", name: "Power", icon: "battery-good-symbolic", group: "SYSTEM", description: DESC, build: placeholder::build },
     Page { id: "applications", name: "Applications", icon: "applications-system-symbolic", group: "SYSTEM", description: DESC, build: placeholder::build },
-    Page { id: "language", name: "Language & Region", icon: "preferences-desktop-locale-symbolic", group: "SYSTEM", description: DESC, build: placeholder::build },
-    Page { id: "datetime", name: "Date & Time", icon: "x-office-calendar-symbolic", group: "SYSTEM", description: DESC, build: placeholder::build },
+    Page { id: "language", name: "Language & Region", icon: "preferences-desktop-locale-symbolic", group: "SYSTEM", description: "", build: language::build },
+    Page { id: "datetime", name: "Date & Time", icon: "x-office-calendar-symbolic", group: "SYSTEM", description: "", build: datetime::build },
+    Page { id: "user", name: "User", icon: "avatar-default-symbolic", group: "SYSTEM", description: "", build: user::build },
+    Page { id: "advanced", name: "Advanced", icon: "preferences-system", group: "ADVANCED", description: "Open native XFCE tools for lower-level configuration.", build: advanced::build },
     Page { id: "about", name: "About", icon: "help-about-symbolic", group: "ABOUT", description: "Information about this device.", build: about::build },
 ];

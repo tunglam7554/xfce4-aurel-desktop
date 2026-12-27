@@ -339,6 +339,8 @@ apply_brightness (gpointer user_data)
 
   brightness = (gint) (gtk_range_get_value (GTK_RANGE (controls->brightness)) *
                        controls->max_brightness / 100.0 + 0.5);
+  brightness = MAX (brightness,
+                    cc_brightness_min_level (controls->max_brightness));
   controls->brightness_level = brightness;
   g_snprintf (value, sizeof value, "%d", brightness);
   run_command (controls, COMMAND_SET_BRIGHTNESS, controls->pkexec,
@@ -513,6 +515,8 @@ cc_controls_new (void)
 
   controls->refs = 1;
   controls->brightness_level = -1;
+  gtk_range_set_range (GTK_RANGE (controls->brightness),
+                       CC_BRIGHTNESS_MIN_PERCENT, 100);
   gtk_widget_set_sensitive (controls->brightness, FALSE);
   gtk_widget_set_sensitive (controls->volume, FALSE);
   gtk_range_set_value (GTK_RANGE (controls->brightness), 50);

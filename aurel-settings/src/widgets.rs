@@ -2,10 +2,12 @@
 //! and follows the GTK theme with no custom CSS.
 
 use gtk::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 pub type BackAction = Rc<dyn Fn()>;
+pub type UnsavedGuard = Rc<dyn Fn() -> bool>;
 
 /// Keep the mouse wheel from changing a dropdown's active item; send it to the page scroller.
 pub fn prevent_combo_wheel_change(combo: &gtk::ComboBoxText) {
@@ -46,7 +48,9 @@ pub struct PageHeader {
     back_button: gtk::Button,
     breadcrumb: gtk::Label,
     page: Rc<RefCell<String>>,
-    subpage: Rc<RefCell<Option<(String, BackAction)>>>,
+    /// Open subpages, outermost first.
+    subpages: Rc<RefCell<Vec<(String, BackAction)>>>,
+    unsaved_guards: Rc<RefCell<HashMap<String, UnsavedGuard>>>,
 }
 
 impl PageHeader {
@@ -86,7 +90,8 @@ impl PageHeader {
             back_button,
             breadcrumb,
             page: Rc::new(RefCell::new("Settings".into())),
-            subpage: Rc::new(RefCell::new(None)),
+            subpages: Rc::default(),
+            unsaved_guards: Rc::new(RefCell::new(HashMap::new())),
         };
         header.update_breadcrumb();
         header
@@ -101,16 +106,27 @@ impl PageHeader {
     }
 
     pub fn set_page(&self, page: &str) {
-        if let Some((_, back)) = self.subpage.borrow_mut().take() {
-            back();
-        }
+        while self.pop_subpage() {}
         *self.page.borrow_mut() = page.to_owned();
         self.update_breadcrumb();
         self.set_back_enabled(false);
     }
 
+    pub fn set_unsaved_guard(&self, page_id: &str, guard: UnsavedGuard) {
+        self.unsaved_guards
+            .borrow_mut()
+            .insert(page_id.to_owned(), guard);
+    }
+
+    pub fn has_unsaved_changes(&self, page_id: &str) -> bool {
+        self.unsaved_guards
+            .borrow()
+            .get(page_id)
+            .is_some_and(|guard| guard())
+    }
+
     pub fn show_subpage(&self, title: &str, back: BackAction) {
-        *self.subpage.borrow_mut() = Some((title.to_owned(), back));
+        self.subpages.borrow_mut().push((title.to_owned(), back));
         self.back_button.set_no_show_all(false);
         self.back_button.show_all();
         self.set_back_enabled(true);
@@ -118,18 +134,28 @@ impl PageHeader {
     }
 
     pub fn back_from_subpage(&self) -> bool {
-        let Some((_, back)) = self.subpage.borrow_mut().take() else {
+        if !self.pop_subpage() {
             return false;
-        };
-        back();
+        }
         self.update_breadcrumb();
-        self.set_back_enabled(false);
+        self.set_back_enabled(true);
         true
     }
 
-    pub fn set_back_enabled(&self, enabled: bool) {
-        let visible = self.subpage.borrow().is_some();
-        self.back_button.set_sensitive(visible && enabled);
+    fn pop_subpage(&self) -> bool {
+        // Release the borrow before running the action.
+        let subpage = self.subpages.borrow_mut().pop();
+        let Some((_, back)) = subpage else {
+            return false;
+        };
+        back();
+        true
+    }
+
+    pub fn set_back_enabled(&self, _enabled: bool) {
+        // Inside a subpage, Back always works, whatever the page history holds.
+        let visible = !self.subpages.borrow().is_empty();
+        self.back_button.set_sensitive(visible);
         if visible {
             self.back_button.set_no_show_all(false);
             self.back_button.show_all();
@@ -141,17 +167,71 @@ impl PageHeader {
 
     fn update_breadcrumb(&self) {
         let page = gtk::glib::markup_escape_text(&self.page.borrow());
-        let markup = if let Some((subpage, _)) = self.subpage.borrow().as_ref() {
-            format!(
-                "{}  /  <b>{}</b>",
-                page,
-                gtk::glib::markup_escape_text(subpage)
-            )
-        } else {
-            format!("<b>{page}</b>")
-        };
+        let mut parts = vec![page.to_string()];
+        parts.extend(
+            self.subpages
+                .borrow()
+                .iter()
+                .map(|(title, _)| gtk::glib::markup_escape_text(title).to_string()),
+        );
+        if let Some(last) = parts.last_mut() {
+            *last = format!("<b>{last}</b>");
+        }
+        let markup = parts.join("  /  ");
         self.breadcrumb.set_markup(&markup);
     }
+}
+
+/// Calls `load_more` while the end of `list` is near the bottom of the page.
+/// `load_more` appends the next rows, or nothing once all of them are shown.
+/// The list must be the last widget of its scrolled page.
+pub fn infinite_scroll(list: &gtk::ListBox, load_more: impl Fn() + 'static) {
+    const THRESHOLD: f64 = 200.0;
+    let load_more = Rc::new(load_more);
+    let queued = Rc::new(Cell::new(false));
+    let weak = list.downgrade();
+    // Checked when idle: rows must not be added during a size allocation.
+    let check: Rc<dyn Fn()> = Rc::new(move || {
+        if queued.replace(true) {
+            return;
+        }
+        let (weak, queued, load_more) = (weak.clone(), queued.clone(), load_more.clone());
+        gtk::glib::idle_add_local_once(move || {
+            queued.set(false);
+            let Some(list) = weak.upgrade().filter(|list| list.is_mapped()) else {
+                return;
+            };
+            let Some(scrolled) = list
+                .ancestor(gtk::ScrolledWindow::static_type())
+                .and_then(|w| w.downcast::<gtk::ScrolledWindow>().ok())
+            else {
+                return;
+            };
+            let adj = scrolled.vadjustment();
+            if adj.upper() - adj.page_size() - adj.value() < THRESHOLD {
+                load_more();
+            }
+        });
+    });
+
+    let on_add = check.clone();
+    list.connect_add(move |_, _| on_add());
+    let connected = Cell::new(false);
+    list.connect_map(move |list| {
+        let scrolled = list
+            .ancestor(gtk::ScrolledWindow::static_type())
+            .and_then(|w| w.downcast::<gtk::ScrolledWindow>().ok());
+        if let Some(scrolled) = scrolled {
+            if !connected.replace(true) {
+                let adj = scrolled.vadjustment();
+                let on_scroll = check.clone();
+                adj.connect_value_changed(move |_| on_scroll());
+                let on_resize = check.clone();
+                adj.connect_changed(move |_| on_resize());
+            }
+        }
+        check();
+    });
 }
 
 /// Scrollable page content. The fixed breadcrumb header sits above the page
@@ -182,23 +262,83 @@ pub fn dim_label(text: &str) -> gtk::Label {
     label
 }
 
-/// Adds a bordered list (one section) containing `rows` to `body`.
-pub fn add_boxed_list(body: &gtk::Box, rows: Vec<gtk::ListBoxRow>) {
-    let frame = gtk::Frame::new(None);
-    frame.set_margin_top(18);
+/// Pulsing placeholder shown while an image is still loading.
+pub fn skeleton(width: i32, height: i32) -> gtk::Box {
+    let block = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    block.set_size_request(width, height);
+    block.set_valign(gtk::Align::Center);
+    block.style_context().add_class("skeleton");
+    block
+}
 
-    let list = gtk::ListBox::new();
-    list.set_selection_mode(gtk::SelectionMode::None);
-    list.set_header_func(Some(Box::new(|row, before| {
-        if before.is_some() && row.header().is_none() {
-            row.set_header(Some(&gtk::Separator::new(gtk::Orientation::Horizontal)));
+/// Loads a scaled image without blocking the interface, from the disk cache
+/// when this file has been decoded before.
+pub fn load_image(
+    path: &std::path::Path,
+    width: i32,
+    height: i32,
+    on_done: impl FnOnce(Option<gtk::gdk_pixbuf::Pixbuf>) + 'static,
+) {
+    let entry = crate::cache::entry(path, &format!("{width}x{height}"));
+    let cached = entry.clone().filter(|entry| entry.is_file());
+    let is_cached = cached.is_some();
+    let source = cached.unwrap_or_else(|| path.to_owned());
+    let original = path.to_owned();
+    gtk::gio::File::for_path(source).read_async(
+        gtk::glib::Priority::LOW,
+        gtk::gio::Cancellable::NONE,
+        move |stream| {
+            let Ok(stream) = stream else { return on_done(None) };
+            gtk::gdk_pixbuf::Pixbuf::from_stream_at_scale_async(
+                &stream,
+                width,
+                height,
+                true,
+                gtk::gio::Cancellable::NONE,
+                move |pixbuf| match (pixbuf, entry) {
+                    (Ok(pixbuf), Some(entry)) => {
+                        if !is_cached {
+                            crate::cache::store(&entry, &pixbuf);
+                        }
+                        on_done(Some(pixbuf));
+                    }
+                    (Ok(pixbuf), None) => on_done(Some(pixbuf)),
+                    // A damaged cache file is dropped and the original is read.
+                    (Err(_), Some(entry)) if is_cached => {
+                        let _ = std::fs::remove_file(entry);
+                        load_image(&original, width, height, on_done);
+                    }
+                    (Err(_), _) => on_done(None),
+                },
+            );
+        },
+    );
+}
+
+/// Runs `work` on a background thread and invokes `on_done` on the GTK main thread.
+pub fn spawn_async<T, W, F>(work: W, on_done: F)
+where
+    T: Send + 'static,
+    W: FnOnce() -> T + Send + 'static,
+    F: FnOnce(T) + 'static,
+{
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    let on_done = RefCell::new(Some(on_done));
+    gtk::glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
+        match rx.try_recv() {
+            Ok(value) => {
+                if let Some(callback) = on_done.borrow_mut().take() {
+                    callback(value);
+                }
+                gtk::glib::ControlFlow::Break
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => gtk::glib::ControlFlow::Continue,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => gtk::glib::ControlFlow::Break,
         }
-    })));
-    for row in rows {
-        list.add(&row);
-    }
-    frame.add(&list);
-    body.pack_start(&frame, false, false, 0);
+    });
 }
 
 /// Row with a title on the left and a selectable value on the right.

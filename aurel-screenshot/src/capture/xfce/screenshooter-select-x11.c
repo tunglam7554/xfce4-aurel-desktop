@@ -185,6 +185,26 @@ static gboolean cb_draw (GtkWidget *widget,
           gdk_cairo_rectangle (cr, &intersect);
           cairo_fill (cr);
         }
+
+      /* Keep the active selection easy to see against both dark and light
+       * screenshots. */
+      if (rbdata->rectangle.width > 1 && rbdata->rectangle.height > 1)
+        {
+          const gdouble dash[] = { 5.0, 3.0 };
+
+          cairo_set_operator (cr, CAIRO_OPERATOR_OVER);
+          cairo_set_source_rgb (cr, 1.0, 1.0, 1.0);
+          cairo_set_line_width (cr, 1.0);
+          cairo_set_line_cap (cr, CAIRO_LINE_CAP_BUTT);
+          cairo_set_dash (cr, dash, G_N_ELEMENTS (dash), 0.0);
+          cairo_rectangle (cr,
+                           rbdata->rectangle.x + 0.5,
+                           rbdata->rectangle.y + 0.5,
+                           rbdata->rectangle.width - 1.0,
+                           rbdata->rectangle.height - 1.0);
+          cairo_stroke (cr);
+          cairo_set_dash (cr, NULL, 0, 0.0);
+        }
     }
   else
     {
@@ -331,7 +351,13 @@ static void create_size_window (RubberBandData *rbdata)
 
   css_provider = gtk_css_provider_new ();
   gtk_css_provider_load_from_data (css_provider,
-    "label { font-family: monospace; color: #fff; text-shadow: 1px 1px 0px black; }", -1, NULL);
+    "label {"
+    "  font-family: monospace;"
+    "  color: @theme_selected_fg_color;"
+    "  background-color: @theme_selected_bg_color;"
+    "  border-radius: 6px;"
+    "  padding: 4px 8px;"
+    "}", -1, NULL);
 
   context = gtk_widget_get_style_context (GTK_WIDGET (label));
   gtk_style_context_add_provider (context,

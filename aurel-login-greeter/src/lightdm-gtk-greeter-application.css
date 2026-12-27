@@ -1,0 +1,56 @@
+*
+{
+  -GtkWidget-window-dragging: false;
+}
+
+/* Centred login screen */
+#screen_dim { background-image: linear-gradient(to bottom, rgba(0,0,0,0.30), rgba(0,0,0,0.55)); }
+#login_stack { color: #f5f5f5; }
+#login_stack scrolledwindow, #login_stack viewport { background: transparent; border: none; }
+
+/* Buttons, entries and menus follow the selected GTK theme: only shape and size are set here.
+   Avatar tiles sit directly on the wallpaper, so they keep a light hover highlight. */
+#login_stack button.user-tile {
+    background-image: none;
+    background-color: transparent;
+    border: 1px solid transparent;
+    box-shadow: none;
+    color: #f5f5f5;
+    border-radius: 12px;
+    padding: 12px;
+    transition: background-color 150ms, border-color 150ms;
+}
+#login_stack button.user-tile:hover  { background-color: rgba(255,255,255,0.12); }
+#login_stack button.user-tile:active { background-color: rgba(255,255,255,0.22); }
+#login_stack button.user-tile:focus  { border-color: rgba(255,255,255,0.70); }
+
+#login_stack #back_button { min-width: 34px; min-height: 34px; padding: 0; border-radius: 50%; }
+#login_stack #reveal_button { min-width: 30px; min-height: 30px; padding: 0; margin-right: 4px; border-radius: 50%; }
+#login_stack #login_button { min-height: 40px; border-radius: 22px; }
+
+/* em keeps the "Large Text" accessibility option working: 1.7em is about 23px */
+#display_name_label { font-size: 1.7em; text-shadow: 0 1px 3px rgba(0,0,0,0.6); }
+
+#login_box entry {
+    min-height: 42px;
+    padding-left: 18px;
+    padding-right: 12px;
+    border-radius: 22px;
+}
+#password_overlay entry { padding-right: 46px; }
+
+#greeter_infobar, #greeter_infobar > revealer > box {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+}
+#greeter_infobar label { color: #f5f5f5; text-shadow: 0 1px 2px rgba(0,0,0,0.8); }
+#greeter_infobar.error label { color: #ffb4ab; }
+
+/* Transparent top bar */
+#panel_window, #panel_window menubar {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+}
+#panel_window menubar > menuitem { color: #f5f5f5; text-shadow: 0 1px 2px rgba(0,0,0,0.8); -gtk-icon-shadow: 0 1px 2px rgba(0,0,0,0.8); }

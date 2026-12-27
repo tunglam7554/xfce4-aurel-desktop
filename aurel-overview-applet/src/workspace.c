@@ -659,7 +659,6 @@ perform_delete (WorkspaceStrip *s, gint index)
 
   if (n <= 1 || index < 0 || index >= n)
     return;
-  wnck_screen_force_update (s->screen);
 
   for (l = wnck_screen_get_windows (s->screen); l; l = l->next)
     {
@@ -787,7 +786,6 @@ request_delete (WorkspaceStrip *s, gint index)
   if (s->delete_animation_id != 0)
     return;
 
-  wnck_screen_force_update (s->screen);
   for (l = wnck_screen_get_windows (s->screen); l; l = l->next)
     if (wnck_window_get_workspace (l->data) == ws &&
         !wnck_window_is_skip_tasklist (l->data))
@@ -1307,7 +1305,6 @@ on_ws_changed (WnckScreen *screen, WnckWorkspace *ws, WorkspaceStrip *s)
   (void) screen; (void) ws;
   if (s->deleting)
     {
-      wnck_screen_force_update (s->screen);
       if (wnck_screen_get_workspace_count (s->screen) ==
           s->pending_delete_count - 1)
         finish_workspace_delete (s);
@@ -1337,7 +1334,6 @@ workspace_strip_new (WorkspaceSelectedFunc sel_cb,
       g_free (s);
       return NULL;
     }
-  wnck_screen_force_update (s->screen);
   s->sel_cb = sel_cb;
   s->act_cb = act_cb;
   s->data = data;
@@ -1397,7 +1393,6 @@ workspace_strip_reset (WorkspaceStrip *s, gint card_width)
           s->built_count == wnck_screen_get_workspace_count (s->screen);
 
   s->card_w = card_width;
-  wnck_screen_force_update (s->screen);
   active = wnck_screen_get_active_workspace (s->screen);
   s->selected = active ? wnck_workspace_get_number (active) : 0;
 

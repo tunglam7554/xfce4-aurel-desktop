@@ -78,7 +78,6 @@ struct _CcPopup {
   GtkWidget *window;
   GtkWidget *controls;
   GtkWidget *media;
-  gchar *screenshot_command;
   CcPopupSettingsFunc settings_func;
   gpointer settings_data;
 };
@@ -92,22 +91,47 @@ on_settings_clicked (GtkButton *button, CcPopup *popup)
     gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (button), FALSE);
 }
 
+static gchar *
+find_screenshot_command (void)
+{
+  /* Preferred tool first, fallback second; NULL if neither is installed. */
+  static const gchar *candidates[] = { "aurel-screenshot", "xfce4-screenshooter", NULL };
+  guint i;
+
+  for (i = 0; candidates[i] != NULL; i++)
+    {
+      gchar *path = g_find_program_in_path (candidates[i]);
+      if (path != NULL)
+        return path;
+    }
+  return NULL;
+}
+
 static void
 on_screenshot_clicked (GtkButton *button, CcPopup *popup)
 {
-  gchar *argv[] = { popup->screenshot_command, NULL };
   GError *error = NULL;
-  if (popup->screenshot_command == NULL)
-    return;
+  gchar *command;
+  gchar *argv[2];
+
   if (GTK_IS_TOGGLE_BUTTON (button))
     gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (button), FALSE);
+
+  /* Looked up on every click so installing a tool takes effect immediately. */
+  command = find_screenshot_command ();
+  if (command == NULL)
+    return;   /* neither tool installed: do nothing */
+
+  argv[0] = command;
+  argv[1] = NULL;
   gtk_widget_hide (popup->window);
-  if (!g_spawn_async (NULL, argv, NULL, G_SPAWN_SEARCH_PATH,
+  if (!g_spawn_async (NULL, argv, NULL, G_SPAWN_DEFAULT,
                       NULL, NULL, NULL, &error))
     {
       g_warning ("Could not open the screenshot tool: %s", error->message);
       g_error_free (error);
     }
+  g_free (command);
 }
 
 static void
@@ -217,10 +241,7 @@ cc_popup_new (CcManager *manager, CcPopupSettingsFunc settings_func,
   gtk_container_add (GTK_CONTAINER (screenshot),
       gtk_image_new_from_icon_name ("camera-photo-symbolic", GTK_ICON_SIZE_BUTTON));
   gtk_widget_set_size_request (screenshot, 32, 32);
-  popup->screenshot_command = g_find_program_in_path ("xfce4-screenshooter");
-  gtk_widget_set_tooltip_text (screenshot, popup->screenshot_command != NULL
-                               ? "Take Screenshot" : "Install xfce4-screenshooter to take screenshots");
-  gtk_widget_set_sensitive (screenshot, popup->screenshot_command != NULL);
+  gtk_widget_set_tooltip_text (screenshot, "Take Screenshot");
   g_signal_connect (screenshot, "clicked", G_CALLBACK (on_screenshot_clicked), popup);
   settings = gtk_toggle_button_new ();
   gtk_container_add (GTK_CONTAINER (settings),
@@ -287,7 +308,6 @@ cc_popup_free (CcPopup *popup)
   if (popup == NULL)
     return;
   gtk_widget_destroy (popup->window);
-  g_free (popup->screenshot_command);
   css_unref ();
   g_free (popup);
 }

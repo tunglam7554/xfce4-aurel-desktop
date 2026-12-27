@@ -46,6 +46,12 @@ restart_panel() {
     fi
 }
 
+update_icon_cache() {
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        run_privileged gtk-update-icon-cache -q -t /usr/share/icons/hicolor || true
+    fi
+}
+
 install_plugin() {
     require_commands meson ninja pkg-config cc
 
@@ -58,6 +64,7 @@ install_plugin() {
     ninja -C "$BUILD_DIR"
     echo "Installing Start Menu plugin (may prompt for administrator access)..."
     run_privileged ninja -C "$BUILD_DIR" install
+    update_icon_cache
     restart_panel
 
     cat <<EOF
@@ -77,6 +84,7 @@ uninstall_plugin() {
 
     echo "Removing Start Menu plugin files (may prompt for administrator access)..."
     run_privileged ninja -C "$BUILD_DIR" uninstall
+    update_icon_cache
     restart_panel
     echo "Uninstalled the XFCE4 Start Menu plugin. User settings and favorites were left untouched."
 }

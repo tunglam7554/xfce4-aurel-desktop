@@ -16,9 +16,9 @@
 #define SM_MIN_ICON_SIZE     16
 #define SM_MAX_ICON_SIZE     64
 
-#define SM_DEFAULT_GRID_COLUMNS      3
+#define SM_DEFAULT_GRID_COLUMNS      4
 #define SM_MIN_GRID_COLUMNS          2
-#define SM_MAX_GRID_COLUMNS          4
+#define SM_MAX_GRID_COLUMNS          5
 #define SM_DEFAULT_GROUP_BY_CATEGORY TRUE
 
 typedef enum {
@@ -33,6 +33,15 @@ typedef enum {
   STARTUP_TAB_LAST      = 3
 } StartupTabMode;
 
+typedef enum {
+  PANEL_ICON_GRID     = 0,   /* bundled 3x3 dot grid (symbolic, default) */
+  PANEL_ICON_SYMBOLIC = 1,   /* theme's start-here-symbolic */
+  PANEL_ICON_CUSTOM   = 2    /* user-picked image file */
+} PanelIconMode;
+
+#define SM_PANEL_ICON_GRID_NAME "aurel-startmenu-symbolic"
+#define SM_PANEL_ICON_PATH_MAX  1024
+
 typedef struct {
   MenuDisplayMode display_mode;
   gint            grid_columns;
@@ -41,6 +50,8 @@ typedef struct {
   gint            popup_width;
   gint            popup_height;
   gint            icon_size;
+  PanelIconMode   panel_icon_mode;
+  gchar           panel_icon_path[SM_PANEL_ICON_PATH_MAX];
 } MenuSettings;
 
 typedef void (*SettingsChangedFunc) (const MenuSettings *settings, gpointer user_data);

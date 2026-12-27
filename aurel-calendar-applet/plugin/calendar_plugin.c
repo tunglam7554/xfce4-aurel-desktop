@@ -40,8 +40,12 @@ typedef struct {
     void *panel_box;
     void *panel_icon;
     void *panel_label;
-    void *panel_notification_icon;
-    int panel_has_notifications;
+    void *panel_badge;
+    void *panel_badge_icon;
+    void *panel_badge_label;
+    int panel_badge_count;
+    void *open_css_provider;
+    struct { double red, green, blue, alpha; } panel_fg; /* panel text colour, read while closed */
 
     /* Native popup widgets */
     void *popup;
@@ -68,9 +72,11 @@ typedef struct {
     void *sw_24h;
     void *sw_sec_popup;
     void *sw_sec_panel;
+    void *sw_badge_icon;
     void *wk_mon_btn;
     void *wk_sun_btn;
     void *preset_btns[4];
+    void *layout_btns[3];
 
     /* State */
     AppletSettings settings;
@@ -119,6 +125,9 @@ static const char *const PRESET_LABELS[4] = {
 static const char *BASE_CSS_FMT =
     "window.cal-popup-window { background-color: transparent; background-image: none; border: none; box-shadow: none; }"
     ".cal-native-frame { border: 1px solid alpha(@theme_fg_color, 0.16); border-radius: %dpx; background-clip: padding-box; background-color: @theme_bg_color; color: @theme_fg_color; }"
+    /* same capsule as the control center pill; min size follows the panel icon size */
+    "box.cal-panel-badge { padding: 4px 9px; border-radius: 999px; background-color: alpha(currentColor, 0.15); min-width: %dpx; min-height: %dpx; }"
+    "button.cal-panel-btn { padding-left: 0; padding-right: 0; min-width: 0; }"
     ".cal-header { padding: 12px 16px 10px 16px; border-bottom: 1px solid alpha(@theme_fg_color, 0.10); }"
     ".cal-clock { font-size: 22px; font-weight: 700; letter-spacing: 0.3px; }"
     ".cal-date-sub { font-size: 11.5px; opacity: 0.72; }"
@@ -136,7 +145,7 @@ static const char *BASE_CSS_FMT =
     ".cal-day-btn.today { background-color: @theme_selected_bg_color; color: @theme_selected_fg_color; border: 1px solid @theme_selected_bg_color; font-weight: 700; opacity: 1.0; }"
     ".cal-notify-pane { border-left: 1px solid alpha(@theme_fg_color, 0.10); padding: 12px 14px; }"
     ".cal-notify-title { font-size: 13px; font-weight: 700; }"
-    ".cal-notify-count { font-size: 11px; font-weight: 700; color: @theme_selected_bg_color; background-color: alpha(@theme_selected_bg_color, 0.14); border-radius: 99px; padding: 1px 7px; }"
+    ".cal-notify-count { font-size: 11px; font-weight: 700; color: @theme_selected_bg_color; background-color: alpha(@theme_selected_bg_color, 0.14); border-radius: 999px; padding: 0; min-width: 20px; min-height: 20px; }"
     ".cal-clear-btn { font-size: 11px; padding: 3px 8px; border-radius: 6px; opacity: 0.85; }"
     ".cal-clear-btn:hover { background-color: alpha(@theme_fg_color, 0.08); opacity: 1.0; }"
     ".cal-notify-card { min-height: 54px; background-color: alpha(@theme_fg_color, 0.045); border: 1px solid alpha(@theme_fg_color, 0.08); border-radius: 8px; padding: 8px 10px; }"
@@ -160,6 +169,38 @@ static void add_css_class(const PanelApi *api, void *widget, const char *cls) {
     if (sc) {
         api->gtk_style_context_add_class(sc, cls);
     }
+}
+
+/* Same look as the control center pill: the badge turns solid in the panel's
+ * text colour and its content switches to black or white for contrast. */
+static void set_panel_active(CalendarPlugin *ctx, int active) {
+    void *button = ctx->api.gtk_widget_get_style_context(ctx->panel_btn);
+    void *screen = ctx->api.gdk_screen_get_default();
+    ctx->api.gtk_style_context_remove_class(button, "cal-open");
+    if (!active || !screen) {
+        return;
+    }
+
+    int r = (int)(ctx->panel_fg.red * 255 + 0.5);
+    int g = (int)(ctx->panel_fg.green * 255 + 0.5);
+    int b = (int)(ctx->panel_fg.blue * 255 + 0.5);
+    double luma = 0.299 * ctx->panel_fg.red + 0.587 * ctx->panel_fg.green + 0.114 * ctx->panel_fg.blue;
+    const char *on_pill = luma > 0.55 ? "#1e1e1e" : "#ffffff";
+    char css[1024];
+    snprintf(css, sizeof(css),
+             /* the capsule replaces the theme's square "checked" background */
+             "button.cal-panel-btn.cal-open { background: none; border-color: transparent; box-shadow: none; }"
+             "button.cal-panel-btn.cal-open label, button.cal-panel-btn.cal-open image { color: rgb(%d,%d,%d); }"
+             "button.cal-panel-btn.cal-open box.cal-panel-badge { background-color: rgba(%d,%d,%d,0.80); }"
+             "button.cal-panel-btn.cal-open box.cal-panel-badge label,"
+             "button.cal-panel-btn.cal-open box.cal-panel-badge image { color: %s; -gtk-icon-shadow: none; text-shadow: none; }",
+             r, g, b, r, g, b, on_pill);
+    if (!ctx->open_css_provider) {
+        ctx->open_css_provider = ctx->api.gtk_css_provider_new();
+        ctx->api.gtk_style_context_add_provider_for_screen(screen, ctx->open_css_provider, 601);
+    }
+    ctx->api.gtk_css_provider_load_from_data(ctx->open_css_provider, css, -1, NULL);
+    ctx->api.gtk_style_context_add_class(button, "cal-open");
 }
 
 static void clear_container(const PanelApi *api, void *container) {
@@ -214,8 +255,10 @@ static void apply_theme_css(CalendarPlugin *ctx) {
         return;
     }
     int radius = detect_theme_corner_radius(&ctx->api, screen);
-    char css[4096];
-    snprintf(css, sizeof(css), BASE_CSS_FMT, radius);
+    char css[8192];
+    int icon = ctx->api.xfce_panel_plugin_get_icon_size(ctx->plugin);
+    if (icon <= 0) icon = 16;
+    snprintf(css, sizeof(css), BASE_CSS_FMT, radius, icon, icon);
     if (!ctx->css_provider) {
         ctx->css_provider = ctx->api.gtk_css_provider_new();
         ctx->api.gtk_style_context_add_provider_for_screen(screen, ctx->css_provider, 600);
@@ -230,19 +273,6 @@ static void on_popup_style_updated(void *widget, gpointer data) {
 
 /* ---------- Panel & Clock Refresh ---------- */
 
-static int panel_clock_width_chars(const AppletSettings *settings) {
-    int time_chars = settings->use_24h
-        ? (settings->show_seconds_panel ? 8 : 5)
-        : (settings->show_seconds_panel ? 11 : 8);
-
-    switch (settings->panel_preset) {
-    case 1: return time_chars + 9;  /* time • month day */
-    case 2: return time_chars + 11; /* year-month-day time */
-    case 3: return time_chars;
-    default: return time_chars + 13; /* weekday, month day  time */
-    }
-}
-
 static void refresh_panel_and_clock(CalendarPlugin *ctx) {
     time_t now_ts = time(NULL);
     struct tm tm_now;
@@ -252,7 +282,7 @@ static void refresh_panel_and_clock(CalendarPlugin *ctx) {
     int today_m = tm_now.tm_mon + 1;
     int today_d = tm_now.tm_mday;
 
-    /* Poll even while the popup is open so the panel bell stays current. */
+    /* Poll even while the popup is open so the panel badge stays current. */
     if (ctx->tick_counter % 3 == 0) {
         store_load_notifications(&ctx->api, &ctx->notifications);
     }
@@ -261,8 +291,6 @@ static void refresh_panel_and_clock(CalendarPlugin *ctx) {
     /* Panel clock text */
     char panel_fmt[64];
     cal_resolve_panel_strftime(&ctx->settings, panel_fmt, sizeof(panel_fmt));
-    ctx->api.gtk_label_set_width_chars(
-        ctx->panel_label, panel_clock_width_chars(&ctx->settings));
     char panel_time[128];
     if (strftime(panel_time, sizeof(panel_time), panel_fmt, &tm_now) == 0) {
         strftime(panel_time, sizeof(panel_time), "%a, %b %d  %H:%M", &tm_now);
@@ -270,22 +298,32 @@ static void refresh_panel_and_clock(CalendarPlugin *ctx) {
     char *esc_panel = ctx->api.g_markup_escape_text(panel_time, -1);
 
     char panel_markup[384];
-    snprintf(panel_markup, sizeof(panel_markup), "%s",
+    snprintf(panel_markup, sizeof(panel_markup), "<span font_features='tnum=1' size='%s'>%s</span>",
+             strchr(panel_time, '\n') ? "small" : "medium",
              esc_panel ? esc_panel : panel_time);
     if (esc_panel) {
         ctx->api.g_free(esc_panel);
     }
     ctx->api.gtk_label_set_markup(ctx->panel_label, panel_markup);
-    int has_notifications = ctx->notifications.count > 0;
-    if (ctx->panel_has_notifications != has_notifications) {
-        if (has_notifications) {
-            ctx->api.gtk_image_set_from_icon_name(
-                ctx->panel_notification_icon, "notification-symbolic", 4);
-            ctx->api.gtk_widget_set_opacity(ctx->panel_notification_icon, 1.0);
-        } else {
-            ctx->api.gtk_widget_set_opacity(ctx->panel_notification_icon, 0.0);
-        }
-        ctx->panel_has_notifications = has_notifications;
+    if (!ctx->api.gtk_toggle_button_get_active(ctx->panel_btn)) {
+        void *fg_context = ctx->api.gtk_widget_get_style_context(ctx->panel_label);
+        ctx->api.gtk_style_context_get_color(
+            fg_context, ctx->api.gtk_style_context_get_state(fg_context), &ctx->panel_fg);
+    }
+    int count = ctx->notifications.count;
+    if (ctx->panel_badge_count != count) {
+        /* room for two tabular digits so the width never changes; tooltip has the exact count */
+        char badge[64];
+        snprintf(badge, sizeof(badge), "<span font_features='tnum=1'>%d</span>",
+                 count > 99 ? 99 : count);
+        ctx->api.gtk_label_set_markup(ctx->panel_badge_label, badge);
+        ctx->panel_badge_count = count;
+    }
+
+    if (ctx->settings.show_badge_icon) {
+        ctx->api.gtk_widget_show(ctx->panel_badge_icon);
+    } else {
+        ctx->api.gtk_widget_hide(ctx->panel_badge_icon);
     }
 
     if (ctx->settings.show_panel_icon) {
@@ -725,10 +763,13 @@ static void refresh_notification_pane(CalendarPlugin *ctx) {
         snprintf(cbuf, sizeof(cbuf), "%d", ctx->notifications.count);
         ctx->api.gtk_label_set_text(ctx->notify_count_label, cbuf);
         ctx->api.gtk_widget_show(ctx->notify_count_label);
-        ctx->api.gtk_widget_show(ctx->notify_clear_btn);
+        ctx->api.gtk_widget_set_opacity(ctx->notify_clear_btn, 1.0);
+        ctx->api.gtk_widget_set_sensitive(ctx->notify_clear_btn, 1);
     } else {
         ctx->api.gtk_widget_hide(ctx->notify_count_label);
-        ctx->api.gtk_widget_hide(ctx->notify_clear_btn);
+        /* invisible rather than hidden, so the header keeps the button's height */
+        ctx->api.gtk_widget_set_opacity(ctx->notify_clear_btn, 0.0);
+        ctx->api.gtk_widget_set_sensitive(ctx->notify_clear_btn, 0);
     }
 
     if (ctx->notifications.count == 0) {
@@ -841,10 +882,14 @@ static void sync_settings_widgets(CalendarPlugin *ctx) {
     ctx->api.gtk_switch_set_active(ctx->sw_24h, ctx->settings.use_24h);
     ctx->api.gtk_switch_set_active(ctx->sw_sec_popup, ctx->settings.show_seconds_popup);
     ctx->api.gtk_switch_set_active(ctx->sw_sec_panel, ctx->settings.show_seconds_panel);
+    ctx->api.gtk_switch_set_active(ctx->sw_badge_icon, ctx->settings.show_badge_icon);
     ctx->api.gtk_toggle_button_set_active(ctx->wk_mon_btn, !ctx->settings.week_starts_sunday);
     ctx->api.gtk_toggle_button_set_active(ctx->wk_sun_btn, ctx->settings.week_starts_sunday);
     for (int i = 0; i < 4; i++) {
         ctx->api.gtk_toggle_button_set_active(ctx->preset_btns[i], ctx->settings.panel_preset == i);
+    }
+    for (int i = 0; i < 3; i++) {
+        ctx->api.gtk_toggle_button_set_active(ctx->layout_btns[i], ctx->settings.panel_layout == i);
     }
     ctx->in_settings_sync = 0;
 }
@@ -867,6 +912,7 @@ static void on_switch_notify(void *sw, void *pspec, gpointer data) {
     case 0: ctx->settings.use_24h = val; break;
     case 1: ctx->settings.show_seconds_popup = val; break;
     case 2: ctx->settings.show_seconds_panel = val; break;
+    case 3: ctx->settings.show_badge_icon = val; break;
     }
     apply_and_save_settings(ctx);
 }
@@ -891,6 +937,18 @@ static void on_preset_toggled(void *btn, gpointer data) {
         return;
     }
     ctx->settings.panel_preset = (int)(uintptr_t)data;
+    sync_settings_widgets(ctx);
+    apply_and_save_settings(ctx);
+}
+
+static void on_layout_toggled(void *btn, gpointer data) {
+    CalendarPlugin *ctx = (CalendarPlugin *)g_get_data_fn(btn, "cal-ctx");
+    if (ctx->in_settings_sync) return;
+    if (!ctx->api.gtk_toggle_button_get_active(btn)) {
+        sync_settings_widgets(ctx);
+        return;
+    }
+    ctx->settings.panel_layout = (int)(uintptr_t)data;
     sync_settings_widgets(ctx);
     apply_and_save_settings(ctx);
 }
@@ -1077,6 +1135,9 @@ static void build_popup_window(CalendarPlugin *ctx) {
 
     ctx->notify_count_label = ctx->api.gtk_label_new("");
     add_css_class(&ctx->api, ctx->notify_count_label, "cal-notify-count");
+    /* don't stretch to the header height, or the circle turns into an oval */
+    ctx->api.gtk_widget_set_halign(ctx->notify_count_label, CAL_ALIGN_CENTER);
+    ctx->api.gtk_widget_set_valign(ctx->notify_count_label, CAL_ALIGN_CENTER);
 
     ctx->notify_clear_btn = ctx->api.gtk_button_new_with_label("Clear All");
     ctx->api.gtk_button_set_relief(ctx->notify_clear_btn, CAL_RELIEF_NONE);
@@ -1149,6 +1210,7 @@ static void on_settings_window_destroy(void *window, gpointer data) {
         ctx->wk_mon_btn = NULL;
         ctx->wk_sun_btn = NULL;
         memset(ctx->preset_btns, 0, sizeof(ctx->preset_btns));
+        memset(ctx->layout_btns, 0, sizeof(ctx->layout_btns));
     }
 }
 
@@ -1171,6 +1233,7 @@ static void build_settings_window(CalendarPlugin *ctx) {
     add_switch_row(ctx, set_page, "24-hour clock", 0, &ctx->sw_24h);
     add_switch_row(ctx, set_page, "Show seconds in popup", 1, &ctx->sw_sec_popup);
     add_switch_row(ctx, set_page, "Show seconds on panel", 2, &ctx->sw_sec_panel);
+    add_switch_row(ctx, set_page, "Show bell icon in notification badge", 3, &ctx->sw_badge_icon);
 
     void *wk_row = ctx->api.gtk_box_new(CAL_ORIENT_HORIZONTAL, 8);
     void *wk_lbl = ctx->api.gtk_label_new("Week starts on");
@@ -1202,6 +1265,21 @@ static void build_settings_window(CalendarPlugin *ctx) {
         ctx->api.gtk_grid_attach(p_grid, ctx->preset_btns[i], i % 2, i / 2, 1, 1);
     }
     ctx->api.gtk_box_pack_start(set_page, p_grid, 0, 0, 0);
+
+    static const char *layout_labels[3] = {"One line", "Time / Date", "Date / Time"};
+    void *l_lbl = ctx->api.gtk_label_new("Panel layout:");
+    ctx->api.gtk_label_set_xalign(l_lbl, 0.0f);
+    ctx->api.gtk_box_pack_start(set_page, l_lbl, 0, 0, 0);
+
+    void *l_row = ctx->api.gtk_box_new(CAL_ORIENT_HORIZONTAL, 6);
+    for (int i = 0; i < 3; i++) {
+        ctx->layout_btns[i] = ctx->api.gtk_toggle_button_new_with_label(layout_labels[i]);
+        ctx->api.g_object_set_data(ctx->layout_btns[i], "cal-ctx", ctx);
+        ctx->api.g_signal_connect_data(ctx->layout_btns[i], "toggled", (GCallback)on_layout_toggled,
+                                       (gpointer)(uintptr_t)i, NULL, 0);
+        ctx->api.gtk_box_pack_start(l_row, ctx->layout_btns[i], 1, 1, 0);
+    }
+    ctx->api.gtk_box_pack_start(set_page, l_row, 0, 0, 0);
 }
 
 /* ---------- Panel Button & Lifecycle Signals ---------- */
@@ -1219,6 +1297,7 @@ static void on_popup_hide(void *popup, gpointer data) {
 
 static void on_panel_btn_toggled(void *btn, gpointer data) {
     CalendarPlugin *ctx = (CalendarPlugin *)data;
+    set_panel_active(ctx, ctx->api.gtk_toggle_button_get_active(btn));
     if (ctx->in_toggle_sync) {
         return;
     }
@@ -1273,7 +1352,9 @@ static gboolean on_size_changed(void *plugin, gint size, gpointer data) {
     gint icon_size = ctx->api.xfce_panel_plugin_get_icon_size(plugin);
     if (icon_size > 0) {
         ctx->api.gtk_image_set_pixel_size(ctx->panel_icon, icon_size);
+        ctx->api.gtk_image_set_pixel_size(ctx->panel_badge_icon, icon_size);
     }
+    apply_theme_css(ctx);
     return 1;
 }
 
@@ -1320,31 +1401,45 @@ static void on_realize(void *plugin, gpointer data) {
 
     int orientation = ctx->api.xfce_panel_plugin_get_orientation(plugin);
     ctx->panel_btn = ctx->api.xfce_panel_create_toggle_button();
+    add_css_class(&ctx->api, ctx->panel_btn, "cal-panel-btn");
     ctx->panel_box = ctx->api.gtk_box_new(orientation, 0);
     ctx->panel_icon = ctx->api.gtk_image_new_from_icon_name("x-office-calendar-symbolic", 4);
     ctx->panel_label = ctx->api.gtk_label_new("");
-    ctx->api.gtk_widget_set_margin_end(ctx->panel_icon, 6);
-    ctx->panel_notification_icon = ctx->api.gtk_image_new_from_icon_name(
-        "notification-symbolic", 4);
-    ctx->api.gtk_widget_set_opacity(ctx->panel_notification_icon, 0.0);
-    ctx->panel_has_notifications = -1;
+    ctx->api.gtk_widget_set_margin_start(ctx->panel_box, 6);
+    ctx->api.gtk_widget_set_margin_end(ctx->panel_box, 6);
+    ctx->api.gtk_widget_set_margin_end(ctx->panel_icon, 2);
+    ctx->panel_badge = ctx->api.gtk_box_new(CAL_ORIENT_HORIZONTAL, 3);
+    ctx->panel_badge_icon = ctx->api.gtk_image_new_from_icon_name("notification-symbolic", 4);
+    ctx->panel_badge_label = ctx->api.gtk_label_new("0");
+    int badge_icon_size = ctx->api.xfce_panel_plugin_get_icon_size(plugin);
+    if (badge_icon_size > 0) {
+        ctx->api.gtk_image_set_pixel_size(ctx->panel_badge_icon, badge_icon_size);
+    }
+    /* an invisible "00" in the same grid cell reserves the real rendered width of two digits */
+    void *badge_cell = ctx->api.gtk_grid_new();
+    void *badge_sizer = ctx->api.gtk_label_new("");
+    ctx->api.gtk_label_set_markup(badge_sizer, "<span font_features='tnum=1'>00</span>");
+    ctx->api.gtk_widget_set_opacity(badge_sizer, 0.0);
+    ctx->api.gtk_grid_attach(badge_cell, badge_sizer, 0, 0, 1, 1);
+    ctx->api.gtk_grid_attach(badge_cell, ctx->panel_badge_label, 0, 0, 1, 1);
+    ctx->api.gtk_box_pack_start(ctx->panel_badge, ctx->panel_badge_icon, 0, 0, 0);
+    ctx->api.gtk_box_pack_start(ctx->panel_badge, badge_cell, 1, 0, 0);
+    add_css_class(&ctx->api, ctx->panel_badge, "cal-panel-badge");
+    ctx->panel_badge_count = -1;
 
     ctx->api.gtk_widget_set_halign(ctx->panel_icon, CAL_ALIGN_CENTER);
     ctx->api.gtk_widget_set_valign(ctx->panel_icon, CAL_ALIGN_CENTER);
     ctx->api.gtk_widget_set_halign(ctx->panel_label, CAL_ALIGN_CENTER);
     ctx->api.gtk_widget_set_valign(ctx->panel_label, CAL_ALIGN_CENTER);
     ctx->api.gtk_label_set_xalign(ctx->panel_label, 0.5f);
-    ctx->api.gtk_widget_set_margin_start(ctx->panel_label, 2);
-    ctx->api.gtk_widget_set_margin_end(ctx->panel_label, 2);
-    ctx->api.gtk_widget_set_halign(ctx->panel_notification_icon, CAL_ALIGN_CENTER);
-    ctx->api.gtk_widget_set_valign(ctx->panel_notification_icon, CAL_ALIGN_CENTER);
-    ctx->api.gtk_widget_set_margin_start(ctx->panel_notification_icon, 4);
-    ctx->api.gtk_widget_set_margin_end(ctx->panel_notification_icon, 4);
-    ctx->api.gtk_widget_set_margin_bottom(ctx->panel_notification_icon, 2);
+    ctx->api.gtk_label_set_justify(ctx->panel_label, 2); /* GTK_JUSTIFY_CENTER */
+    ctx->api.gtk_widget_set_halign(ctx->panel_badge, CAL_ALIGN_CENTER);
+    ctx->api.gtk_widget_set_valign(ctx->panel_badge, CAL_ALIGN_CENTER);
+    ctx->api.gtk_widget_set_margin_end(ctx->panel_badge, 6);
 
+    ctx->api.gtk_box_pack_start(ctx->panel_box, ctx->panel_badge, 0, 0, 0);
     ctx->api.gtk_box_pack_start(ctx->panel_box, ctx->panel_icon, 0, 0, 0);
     ctx->api.gtk_box_pack_start(ctx->panel_box, ctx->panel_label, 0, 0, 0);
-    ctx->api.gtk_box_pack_start(ctx->panel_box, ctx->panel_notification_icon, 0, 0, 0);
     ctx->api.gtk_container_add(ctx->panel_btn, ctx->panel_box);
     ctx->api.gtk_container_add(plugin, ctx->panel_btn);
     ctx->api.xfce_panel_plugin_add_action_widget(plugin, ctx->panel_btn);
