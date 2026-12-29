@@ -47,7 +47,7 @@ fn combo_card(root: &gtk::Box, name: &str, options: &[(&str, &str)]) -> gtk::Com
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     row.set_border_width(14);
     row.pack_start(&gtk::Label::new(Some(name)), false, false, 0);
-    let combo = gtk::ComboBoxText::new();
+    let combo = crate::widgets::combo_box();
     for (id, text) in std::iter::once(&AUTOMATIC).chain(options) {
         combo.append(Some(id), text);
     }

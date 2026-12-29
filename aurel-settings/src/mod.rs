@@ -17,10 +17,21 @@ mod language_config;
 mod input_sources;
 mod keyboard;
 mod locale_lists;
+mod notifications;
+mod notifications_config;
 mod region;
 mod region_config;
 pub use language_config::run_locale_helper;
 mod placeholder;
+mod power;
+mod power_battery;
+mod power_config;
+mod power_dbus;
+mod power_profiles;
+mod sound;
+mod sound_backend;
+mod sound_pulse;
+mod sound_system;
 mod user;
 mod user_config;
 
@@ -45,9 +56,9 @@ pub const PAGES: &[Page] = &[
     Page { id: "display", name: "Display", icon: "video-display-symbolic", group: "HARDWARE", description: DESC, build: placeholder::build },
     Page { id: "keyboard", name: "Keyboard", icon: "input-keyboard-symbolic", group: "HARDWARE", description: "", build: keyboard::build },
     Page { id: "mouse", name: "Mouse & Touchpad", icon: "input-mouse-symbolic", group: "HARDWARE", description: DESC, build: placeholder::build },
-    Page { id: "sound", name: "Sound", icon: "audio-volume-high-symbolic", group: "HARDWARE", description: DESC, build: placeholder::build },
-    Page { id: "notifications", name: "Notifications", icon: "preferences-system-notifications-symbolic", group: "SYSTEM", description: DESC, build: placeholder::build },
-    Page { id: "power", name: "Power", icon: "battery-good-symbolic", group: "SYSTEM", description: DESC, build: placeholder::build },
+    Page { id: "sound", name: "Sound", icon: "audio-volume-high-symbolic", group: "HARDWARE", description: "", build: sound::build },
+    Page { id: "power", name: "Power", icon: "battery-good-symbolic", group: "HARDWARE", description: "", build: power::build },
+    Page { id: "notifications", name: "Notifications", icon: "preferences-system-notifications-symbolic", group: "SYSTEM", description: "", build: notifications::build },
     Page { id: "applications", name: "Applications", icon: "applications-system-symbolic", group: "SYSTEM", description: DESC, build: placeholder::build },
     Page { id: "language", name: "Language & Region", icon: "preferences-desktop-locale-symbolic", group: "SYSTEM", description: "", build: language::build },
     Page { id: "datetime", name: "Date & Time", icon: "x-office-calendar-symbolic", group: "SYSTEM", description: "", build: datetime::build },

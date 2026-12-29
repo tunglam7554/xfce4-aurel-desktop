@@ -371,3 +371,20 @@ fn row_shell() -> (gtk::Box, gtk::ListBoxRow) {
     row.add(&hbox);
     (hbox, row)
 }
+
+/// Stops the mouse wheel from changing a control's value. The wheel scrolls the
+/// page underneath instead.
+pub fn ignore_scroll(control: &impl IsA<gtk::Widget>) {
+    control.connect_scroll_event(|control, _| {
+        // Skip GTK's own handler, but let the event reach the scrolled page.
+        control.stop_signal_emission_by_name("scroll-event");
+        gtk::glib::Propagation::Proceed
+    });
+}
+
+/// A dropdown that the mouse wheel does not change.
+pub fn combo_box() -> gtk::ComboBoxText {
+    let combo = gtk::ComboBoxText::new();
+    ignore_scroll(&combo);
+    combo
+}

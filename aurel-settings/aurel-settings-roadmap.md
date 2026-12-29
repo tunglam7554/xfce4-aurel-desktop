@@ -20,6 +20,10 @@ services.
   System            Language & Region   Completed
   System            User                Completed
   About             About               Completed
+  Hardware          Power               Completed
+  System            Notifications       Completed
+  Hardware          Sound               Completed
+  
 
 ## Implementation roadmap
 

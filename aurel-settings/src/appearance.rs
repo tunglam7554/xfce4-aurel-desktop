@@ -222,6 +222,7 @@ fn build_typography_section(main_page: &gtk::Box) {
 
     let adjustment = gtk::Adjustment::new(current_size, 6.0, 72.0, 0.5, 2.0, 0.0);
     let size_spin = gtk::SpinButton::new(Some(&adjustment), 0.5, 1);
+    crate::widgets::ignore_scroll(&size_spin);
     crate::widgets::prevent_spin_wheel_change(&size_spin);
     size_spin.set_numeric(true);
     size_spin.set_width_chars(6);
@@ -1187,7 +1188,7 @@ fn section_heading(body: &gtk::Box, title: &str) {
 }
 
 fn theme_combo(themes: &[Theme], current: Option<&str>) -> gtk::ComboBoxText {
-    let combo = gtk::ComboBoxText::new();
+    let combo = crate::widgets::combo_box();
     crate::widgets::prevent_combo_wheel_change(&combo);
     for theme in themes {
         combo.append(Some(&theme.id), &theme.name);

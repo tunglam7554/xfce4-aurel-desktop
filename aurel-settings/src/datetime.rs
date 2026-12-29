@@ -741,6 +741,7 @@ fn build_manual_time_panel() -> ManualTimePanel {
     let spin = |max: f64, page: f64| {
         let adj = gtk::Adjustment::new(0.0, 0.0, max, 1.0, page, 0.0);
         let sp = gtk::SpinButton::new(Some(&adj), 1.0, 0);
+        crate::widgets::ignore_scroll(&sp);
         sp.set_numeric(true);
         sp.set_wrap(true);
         sp.set_width_chars(3);

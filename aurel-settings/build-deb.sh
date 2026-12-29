@@ -34,7 +34,7 @@ Architecture: $ARCH
 Maintainer: Aurel <aurel@localhost>
 Installed-Size: $(du -sk "$ROOT/usr" | cut -f1)
 Depends: $LIBS, xfconf, x11-xkb-utils, xkb-data
-Recommends: pkexec | policykit-1, locales
+Recommends: pkexec | policykit-1, locales, xfce4-notifyd
 Description: Settings application for XFCE
  A native GTK3 settings app for the XFCE desktop.
 CONTROL

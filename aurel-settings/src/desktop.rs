@@ -127,8 +127,8 @@ pub fn build(page_body: &gtk::Box, page_header: crate::widgets::PageHeader) {
     gallery_more.set_valign(gtk::Align::Start);
     gallery_more.set_margin_top(0);
     gallery_more.set_margin_bottom(0);
-    let folder_combo = gtk::ComboBoxText::new();
-    let folder_combo_more = gtk::ComboBoxText::new();
+    let folder_combo = crate::widgets::combo_box();
+    let folder_combo_more = crate::widgets::combo_box();
     prevent_combo_wheel_change(&folder_combo);
     prevent_combo_wheel_change(&folder_combo_more);
     wallpaper_page.pack_start(
@@ -151,7 +151,7 @@ pub fn build(page_body: &gtk::Box, page_header: crate::widgets::PageHeader) {
     );
     view_more_content.pack_start(&gtk::Label::new(Some("View more")), false, false, 0);
     view_more.add(&view_more_content);
-    let monitor_combo = gtk::ComboBoxText::new();
+    let monitor_combo = crate::widgets::combo_box();
     prevent_combo_wheel_change(&monitor_combo);
     for monitor in &monitors {
         monitor_combo.append(Some(&monitor.id), &monitor.label);
@@ -159,7 +159,7 @@ pub fn build(page_body: &gtk::Box, page_header: crate::widgets::PageHeader) {
     if let Some(id) = initial_monitor.as_deref() {
         monitor_combo.set_active_id(Some(id));
     }
-    let style_combo = gtk::ComboBoxText::new();
+    let style_combo = crate::widgets::combo_box();
     prevent_combo_wheel_change(&style_combo);
     for (id, title, _) in IMAGE_STYLES {
         style_combo.append(Some(id), title);
@@ -586,12 +586,14 @@ pub fn build(page_body: &gtk::Box, page_header: crate::widgets::PageHeader) {
 
     section_heading(&body, "Icon Appearance");
     let icon_size = gtk::Scale::with_range(gtk::Orientation::Horizontal, 16.0, 192.0, 1.0);
+    crate::widgets::ignore_scroll(&icon_size);
     icon_size.set_digits(0);
     icon_size.set_value(config::icon_size().unwrap_or(48) as f64);
     icon_size.set_value_pos(gtk::PositionType::Right);
     icon_size.set_hexpand(false);
     icon_size.set_size_request(220, -1);
     let label_size = gtk::Scale::with_range(gtk::Orientation::Horizontal, 2.0, 144.0, 1.0);
+    crate::widgets::ignore_scroll(&label_size);
     label_size.set_digits(0);
     label_size.set_value(config::label_size().unwrap_or(12).clamp(2, 144) as f64);
     label_size.set_value_pos(gtk::PositionType::Right);
@@ -601,7 +603,7 @@ pub fn build(page_body: &gtk::Box, page_header: crate::widgets::PageHeader) {
     custom_label_size.set_valign(gtk::Align::Center);
     custom_label_size.set_active(config::custom_label_size().unwrap_or(false));
     label_size.set_sensitive(custom_label_size.is_active());
-    let gravity = gtk::ComboBoxText::new();
+    let gravity = crate::widgets::combo_box();
     prevent_combo_wheel_change(&gravity);
     for (label, value) in GRAVITIES {
         gravity.append(Some(&value.to_string()), label);
