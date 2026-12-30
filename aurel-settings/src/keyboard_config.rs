@@ -4,6 +4,7 @@
 use gtk::gdk;
 use gtk::gio;
 use gtk::glib;
+use gtk::glib::translate::IntoGlib;
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::rc::Rc;
@@ -326,6 +327,12 @@ unsafe extern "C" fn collect_string_prop(
     if key.is_null() || value.is_null() || user_data.is_null() {
         return;
     }
+    // Check GType == G_TYPE_STRING before calling g_value_get_string to avoid GLib warnings
+    // on boolean properties such as `startup-notify`.
+    let g_type = *(value as *const glib::ffi::GType);
+    if g_type != glib::types::Type::STRING.into_glib() {
+        return;
+    }
     let key_str = CStr::from_ptr(key.cast()).to_string_lossy().into_owned();
     let raw = g_value_get_string(value);
     if raw.is_null() {
@@ -509,7 +516,7 @@ pub fn key_event_to_accelerator(keyval: gdk::keys::Key, state: gdk::ModifierType
     if state.contains(gdk::ModifierType::MOD1_MASK) {
         mods.push_str("<Alt>");
     }
-    if state.contains(gdk::ModifierType::SUPER_MASK) {
+    if state.intersects(gdk::ModifierType::SUPER_MASK | gdk::ModifierType::MOD4_MASK) {
         mods.push_str("<Super>");
     }
 

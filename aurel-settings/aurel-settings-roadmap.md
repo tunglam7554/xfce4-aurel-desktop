@@ -23,6 +23,9 @@ services.
   Hardware          Power               Completed
   System            Notifications       Completed
   Hardware          Sound               Completed
+  Hardware          Keyboard            Completed
+  Hardware          Mouse & Touchpad    Completed
+  System            Applications        Completed
   
 
 ## Implementation roadmap
@@ -161,8 +164,6 @@ Do not implement a full Panel settings page for now.
 
 ## Recommended immediate next step
 
-Start with **Power**.
+Start with **Display** (order 10, Hard) or **Network** (order 11, Hard).
 
-It is next in the implementation order now that Date & Time and Language
-& Region are complete, and covers power behavior, display timeout, sleep
-and related power settings.
+All Easy and active Medium pages (**Date & Time**, **Language & Region**, **Power**, **Notifications**, **Sound**, **Keyboard**, **Mouse & Touchpad**, **Applications**) are now complete (**Panel** is deferred).

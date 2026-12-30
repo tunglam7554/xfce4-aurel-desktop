@@ -73,20 +73,7 @@ impl InputSources {
         let apply = apply_button();
         root.pack_start(&apply, false, false, 0);
 
-        root.pack_start(&title("Keyboard Switching Shortcut"), false, false, 0);
         let shortcut = gtk::Label::new(None);
-        shortcut.style_context().add_class("dim-label");
-        shortcut.set_line_wrap(true);
-        shortcut.set_xalign(1.0);
-        let shortcut_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        shortcut_row.set_border_width(14);
-        shortcut_row.pack_start(&gtk::Label::new(Some("Switch input sources")), false, false, 0);
-        shortcut_row.pack_end(&shortcut, true, true, 0);
-        root.pack_start(&card(&shortcut_row), false, false, 0);
-        if let Some(button) = tool_button("Change in Keyboard Settings", "xfce4-keyboard-settings") {
-            button.set_halign(gtk::Align::Start);
-            root.pack_start(&button, false, false, 0);
-        }
         input_methods(root);
 
         // --- Add Input Source ---

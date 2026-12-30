@@ -81,7 +81,7 @@ impl KeyboardShortcutsPage {
         page
     }
 
-    pub fn reload(&self) {
+    pub fn reload(self: &Rc<Self>) {
         self.cancel_recording();
         match keyboard_config::load_shortcuts() {
             Ok(list) => {
@@ -98,13 +98,13 @@ impl KeyboardShortcutsPage {
         }
     }
 
-    pub fn cancel_recording(&self) {
+    pub fn cancel_recording(self: &Rc<Self>) {
         if self.recording_id.borrow_mut().take().is_some() {
             self.rebuild_list();
         }
     }
 
-    fn rebuild_list(&self) {
+    fn rebuild_list(self: &Rc<Self>) {
         for child in self.categories_box.children() {
             self.categories_box.remove(&child);
         }
@@ -181,14 +181,24 @@ impl KeyboardShortcutsPage {
                 list.add(&row);
             }
 
-            let recording_ref = &self.recording_id;
-            let _ = recording_ref;
-            self.categories_box.pack_start(&card(&list), false, false, 0);
+            let p_row = self.clone();
+            list.connect_row_activated(move |_, row| {
+                let id = row.widget_name().to_string();
+                if id.is_empty() {
+                    return;
+                }
+                p_row.notice.hide();
+                let already = p_row.recording_id.borrow().as_deref() == Some(id.as_str());
+                if already {
+                    *p_row.recording_id.borrow_mut() = None;
+                } else {
+                    *p_row.recording_id.borrow_mut() = Some(id);
+                }
+                let p_idle = p_row.clone();
+                glib::idle_add_local_once(move || p_idle.rebuild_list());
+            });
 
-            // Connect row activation per category list.
-            let root_ref = self.root.clone();
-            let list_weak = list.downgrade();
-            let _ = (root_ref, list_weak);
+            self.categories_box.pack_start(&card(&list), false, false, 0);
         }
 
         self.categories_box.show_all();
@@ -258,30 +268,6 @@ fn connect_events(page: &Rc<KeyboardShortcutsPage>) {
                     };
                     apply_recorded_shortcut(&p_key, window, &rec_id, &new_accel);
                     glib::Propagation::Stop
-                });
-            }
-        }
-    });
-
-    // Re-attach row-activated handlers whenever categories_box is rebuilt.
-    let p_add = page.clone();
-    page.categories_box.connect_add(move |_, child| {
-        if let Ok(frame) = child.clone().downcast::<gtk::Frame>() {
-            if let Some(list) = frame.child().and_then(|c| c.downcast::<gtk::ListBox>().ok()) {
-                let p_row = p_add.clone();
-                list.connect_row_activated(move |_, row| {
-                    let id = row.widget_name().to_string();
-                    if id.is_empty() {
-                        return;
-                    }
-                    p_row.notice.hide();
-                    let already = p_row.recording_id.borrow().as_deref() == Some(id.as_str());
-                    if already {
-                        *p_row.recording_id.borrow_mut() = None;
-                    } else {
-                        *p_row.recording_id.borrow_mut() = Some(id);
-                    }
-                    p_row.rebuild_list();
                 });
             }
         }
