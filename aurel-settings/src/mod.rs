@@ -16,6 +16,8 @@ mod language;
 mod language_config;
 mod input_sources;
 mod keyboard;
+mod keyboard_config;
+mod keyboard_shortcuts;
 mod locale_lists;
 mod notifications;
 mod notifications_config;
